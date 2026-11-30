@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
+include vendor/cloyuri/config/version.mk
+
 PRODUCT_SYSTEM_EXT_PROPERTIES += \
-    ro.cloyuri.version=17.0 \
-    ro.cloyuri.clo_release=LA.QSSI.17.0.r1-12500-qssi.0
+    ro.cloyuri.version=$(CLOYURI_VERSION) \
+    ro.cloyuri.clo_release=$(CLOYURI_PLATFORM_RELEASE)
 
 TARGET_SYSTEM_PROP += vendor/cloyuri/config/system.prop
 
@@ -10,7 +12,7 @@ CLOYURI_EDITION ?= Vanilla
 PRODUCT_SYSTEM_EXT_PROPERTIES += \
     ro.cloyuri.edition=$(CLOYURI_EDITION) \
     ro.cloyuri.build=$(BUILD_NUMBER) \
-    ro.cloyuri.statusbar=Android17
+    ro.cloyuri.statusbar=$(CLOYURI_STATUSBAR_STYLE)
 PRODUCT_RELEASE_CONFIG_MAPS += vendor/cloyuri/build/android/release/release_config_map.textproto
 PRODUCT_PACKAGES += CloyuriSystemUIOverlay CloyuriSettingsOverlay
 CLOYURI_BOOTANIMATION ?= vendor/cloyuri/branding/bootanimation.zip
