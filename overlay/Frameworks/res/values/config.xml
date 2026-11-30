@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="config_useRoundIcon">true</bool>
+    <string name="config_icon_mask" translatable="false">M50,0 A50,50 0 1,1 50,100 A50,50 0 1,1 50,0 Z</string>
+    <string name="config_recentsComponentName" translatable="false">org.cloyuri.launcher/com.android.quickstep.RecentsActivity</string>
+</resources>

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+description: "Cloyuri OS shared interface configuration"
+default_containers: "system"
+default_containers: "system_ext"
+default_containers: "product"

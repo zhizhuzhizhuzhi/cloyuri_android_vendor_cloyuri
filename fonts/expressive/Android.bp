@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+
+license {
+    name: "cloyuri_google_sans_flex_ofl",
+    visibility: [":__subpackages__"],
+    license_kinds: ["SPDX-license-identifier-OFL"],
+    license_text: ["NOTICE"],
+}
+
+prebuilt_font {
+    name: "CloyuriExpressiveSansFlexFont",
+    src: "GoogleSansFlex-Regular.ttf",
+    filename: "GoogleSansFlex-Regular.ttf",
+    product_specific: true,
+    licenses: ["cloyuri_google_sans_flex_ofl"],
+}
+
+prebuilt_etc {
+    name: "CloyuriExpressiveFontsConfig",
+    src: "fonts_customization.xml",
+    filename: "fonts_customization.xml",
+    product_specific: true,
+}

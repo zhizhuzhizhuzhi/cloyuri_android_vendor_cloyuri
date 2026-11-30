@@ -1,0 +1,35 @@
+{
+  "repository": "https://github.com/LineageOS/android_frameworks_base",
+  "revision": "afcd876af2157908814f87383678b2bd4fb6b9b6",
+  "branch": "lineage-24.0",
+  "files": [
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/statusbar/pipeline/wifi/ui/model/WifiIcon.kt",
+      "sha256": "15c1adb207337254420ba13b5ddf4c6c3116ad99008823f56b44941b33496f19"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/statusbar/pipeline/mobile/ui/binder/MobileIconBinder.kt",
+      "sha256": "ac52457ebc160a92b89513b2b447edd628940240b592a56a98fd7f9106af4677"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/statusbar/pipeline/mobile/ui/binder/StackedMobileIconBinder.kt",
+      "sha256": "2c237750069f2b0e0be6359910460932158bb0ad9e21374c1a3a5aa9a93ad06e"
+    },
+    {
+      "path": "packages/SystemUI/res/layout/mobile_signal_group.xml",
+      "sha256": "46fe505aac6edc5b7c5e1eb5661af876f519279702c1deb09fafc1cc0b2ca7fb"
+    }
+  ],
+  "launcher_interface_extensions": {
+    "paths": [
+      "packages/SystemUI/shared/src/com/android/systemui/shared/recents/ISystemUiProxy.aidl",
+      "packages/SystemUI/src/com/android/systemui/LauncherProxyService.java"
+    ],
+    "methods": [
+      "onLongPressKeyEvent",
+      "onSleepEvent"
+    ],
+    "source_revision": "afcd876af2157908814f87383678b2bd4fb6b9b6",
+    "integration": "Ported LineageOS implementation and transaction IDs while preserving CLO service implementation"
+  }
+}

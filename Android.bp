@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+aconfig_values {
+    name: "cloyuri_android17_statusbar_values",
+    package: "com.android.settingslib.flags",
+    srcs: ["build/android/release/aconfig/android17_statusbar.textproto"],
+}
+aconfig_value_set {
+    name: "cloyuri_android17_statusbar",
+    values: ["cloyuri_android17_statusbar_values"],
+}
