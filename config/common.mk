@@ -5,21 +5,6 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += \
 
 TARGET_SYSTEM_PROP += vendor/cloyuri/config/system.prop
 
-# Runtime library required by CLO SystemUI, Settings and the QTI phone service.
-PRODUCT_PACKAGES += \
-    extphonelib \
-    extphonelib.xml \
-    qti-telephony-utils \
-    qti_telephony_utils.xml \
-    qti-telephony-hidl-wrapper \
-    qti_telephony_hidl_wrapper.xml \
-    qti-telephony-utils-prd \
-    qti_telephony_utils_prd.xml \
-    qti-telephony-hidl-wrapper-prd \
-    qti_telephony_hidl_wrapper_prd.xml \
-    ims-ext-common \
-    ims_ext_common.xml
-
 # Shared Cloyuri identity and interface; device trees only select hardware.
 CLOYURI_EDITION ?= Vanilla
 PRODUCT_SYSTEM_EXT_PROPERTIES += \
@@ -36,3 +21,6 @@ PRODUCT_SOURCE_ROOT_DIRS += -packages/apps/Launcher3
 PRODUCT_PACKAGES += Launcher3QuickStep CloyuriFrameworkOverlay cloyuri-launcher-preinstalled
 
 PRODUCT_PACKAGES += ThemePicker
+
+# Restore Android 17 expressive typography roles without changing the global font.
+PRODUCT_PACKAGES += CloyuriExpressiveSansFlexFont CloyuriExpressiveFontsConfig
