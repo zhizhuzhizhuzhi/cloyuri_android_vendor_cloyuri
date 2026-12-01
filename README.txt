@@ -13,12 +13,12 @@ Select a product actually supplied by your device tree. Run the script with
 included; release signing requires an explicit external signing configuration.
 
 Publication status:
-This is the first independently published component of Cloyuri OS. A complete
-public manifest and the remaining source repositories are still being prepared.
-Do not assume this repository alone can reproduce a released ROM. Full builds,
-release signing and support for other devices have not been validated for this
-publication. The imported base is a content snapshot; it does not include all
-upstream commit ancestry. Existing subsequent Cloyuri commits are preserved.
+The public source manifest and repository list are available at:
+  https://github.com/zhizhuzhizhuzhi/cloyuri_manifest
+The manifest documents required external prebuilts and validation limits.
+This repository alone is not a standalone Android build. The imported base is
+a content snapshot without complete upstream ancestry; subsequent Cloyuri
+commits are preserved.
 
 Licensing:
 Cloyuri-authored configuration, tools and brand assets: Apache License 2.0.
