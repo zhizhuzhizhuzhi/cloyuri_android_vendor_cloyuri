@@ -26,3 +26,6 @@ PRODUCT_PACKAGES += ThemePicker
 
 # Restore Android 17 expressive typography roles without changing the global font.
 PRODUCT_PACKAGES += CloyuriExpressiveSansFlexFont CloyuriExpressiveFontsConfig
+
+# Required by the shared framework app-jump confirmation flow.
+PRODUCT_PACKAGES += CloyuriSecurityCenter
