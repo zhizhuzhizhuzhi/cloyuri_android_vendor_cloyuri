@@ -26,6 +26,9 @@ PRODUCT_PACKAGES += ThemePicker
 
 # Restore Android 17 expressive typography roles without changing the global font.
 PRODUCT_PACKAGES += CloyuriExpressiveSansFlexFont CloyuriExpressiveFontsConfig
+PRODUCT_COPY_FILES += \
+    vendor/cloyuri/fonts/expressive/GoogleSansClock-Regular.ttf:$(TARGET_COPY_OUT_PRODUCT)/fonts/GoogleSansClock-Regular.ttf \
+    vendor/cloyuri/fonts/expressive/GoogleSansFlexClock-Regular.ttf:$(TARGET_COPY_OUT_PRODUCT)/fonts/GoogleSansFlexClock-Regular.ttf
 
 # Required by the shared framework app-jump confirmation flow.
 PRODUCT_PACKAGES += CloyuriSecurityCenter

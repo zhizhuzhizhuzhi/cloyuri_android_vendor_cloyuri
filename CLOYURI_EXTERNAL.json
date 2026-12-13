@@ -1,0 +1,10 @@
+{
+  "fonts/expressive/GoogleSansClock-Regular.ttf": {
+    "bytes": 131700,
+    "sha256": "e173bded8a2a9a4d72b64af24208c3ef2d2f8e09ff2a4caf39efa6e277c70e20"
+  },
+  "fonts/expressive/GoogleSansFlexClock-Regular.ttf": {
+    "bytes": 185928,
+    "sha256": "e4e53184ff5214eb49f565f4ab6e2cd7194c31d29499122ace310871367a4b8b"
+  }
+}
