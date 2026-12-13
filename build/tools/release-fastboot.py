@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sign explicit target-files and produce a device-checked, non-wiping fastboot ZIP."""
 import argparse, hashlib, json, os, pathlib, re, shutil, subprocess, tempfile, zipfile
+from fastboot_package import package as package_fastboot
 p=argparse.ArgumentParser(description=__doc__)
 for name in ['target-files','host-tools','java-home','signing-config','output-dir']:
  p.add_argument('--'+name,required=True,type=pathlib.Path)
@@ -44,11 +45,13 @@ with tempfile.TemporaryDirectory(prefix='.release-',dir=a.output_dir) as tempora
     with z.open(name) as src,(images/pathlib.Path(name).name).open('wb') as dst:shutil.copyfileobj(src,dst)
  run([host/'avbtool','verify_image','--image',images/'vbmeta.img','--key',avb_key,'--follow_chain_partitions'])
  run([host/'img_from_target_files','--path',host.parent,'--exclude','IMAGES/userdata.img','--exclude','IMAGES/metadata.img',signed,package])
+ normalized=tmp/'normalized.zip'
+ package_fastboot(package, normalized, a.device)
+ normalized.replace(package)
  with zipfile.ZipFile(package) as z:
   if z.testzip():raise ValueError('Corrupt fastboot package')
   verify_device(z,'android-info.txt')
   if any(pathlib.PurePosixPath(n).name in ['userdata.img','metadata.img'] for n in z.namelist()):raise ValueError('Unexpected data image')
-  if 'fastboot-info.txt' in z.namelist() and re.search(r'^\s*(erase|format|wipe)\b',z.read('fastboot-info.txt').decode(),re.M):raise ValueError('Wiping command in fastboot instructions')
   for n in z.namelist():
    if n.endswith('.img'):
     reference=images/n

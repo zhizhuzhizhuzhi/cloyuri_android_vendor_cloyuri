@@ -10,6 +10,7 @@ Usage: build-cloyuri.sh --lunch PRODUCT-RELEASE-VARIANT [options] [--] [targets.
   --out DIR     Output directory (or OUT_DIR; otherwise tree-external per lunch)
   --configure-only  Run lunch without compiling
   -h, --help    Show help
+With no targets, or with the single target fastbootpackage, build a Fastboot ZIP.
 Device, edition, release and build variant are selected by the caller.
 HELP
 }
@@ -50,4 +51,33 @@ export SOONG_NINJA="$backend"
 source build/envsetup.sh
 lunch "$lunch_target"
 if "$configure_only"; then exit 0; fi
-m -j"$jobs" "$@"
+
+device_dir=$(get_build_var TARGET_DEVICE_DIR)
+device_wrapper="$root/$device_dir/tools/cloyuri-build-wrapper.sh"
+if [[ ${CLOYURI_DEVICE_BUILD_ACTIVE:-0} != 1 && -n "$device_dir" && -f "$device_wrapper" ]]; then
+    exec bash "$device_wrapper" "$script_path" --lunch "$lunch_target" --jobs "$jobs" \
+        --out "$OUT_DIR" --backend "$backend" -- "$@"
+fi
+if (( $# > 0 )) && [[ $# != 1 || $1 != fastbootpackage ]]; then
+    m -j"$jobs" "$@"
+    exit
+fi
+
+product_out=$(get_build_var PRODUCT_OUT)
+archive="$product_out/Cloyuri-$lunch_target-fastboot.zip"
+package_tools="$root/$device_dir/tools"
+if [[ -n "$device_dir" && -f "$package_tools/fastboot-build-targets.txt" ]]; then
+    read -r -a build_targets < "$package_tools/fastboot-build-targets.txt"
+    m -j"$jobs" "${build_targets[@]}"
+    python3 "$package_tools/package-fastboot.py" --root "$root" --product-out "$product_out" \
+        --soong-out "$OUT_DIR/soong" --output "$archive"
+else
+    m -j"$jobs" updatepackage
+    image_name="$TARGET_PRODUCT"
+    if [[ $(get_build_var TARGET_BUILD_TYPE) == debug ]]; then
+        image_name+="_debug"
+    fi
+    python3 "$(dirname -- "$script_path")/package-fastboot.py" \
+        --source "$product_out/$image_name-img.zip" --output "$archive" \
+        --device "$(get_build_var TARGET_DEVICE)"
+fi
