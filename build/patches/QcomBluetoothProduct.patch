@@ -1,0 +1,15 @@
+diff --git a/bt-system-opensource-product.mk b/bt-system-opensource-product.mk
+index 6e2caf4a39cbeefa9eb0ee58c51752f0847d9780..bd0695a645f3105c7750915755791f7aaf0a3263 100644
+--- a/bt-system-opensource-product.mk
++++ b/bt-system-opensource-product.mk
+@@ -48,8 +48,8 @@ ifeq ($(BOARD_HAS_BT_XPAN), true)
+ PRODUCT_PACKAGES += Xpan
+ PRODUCT_PACKAGES += privapp-permission-xpan.xml
+ endif #XPAN
+-PRODUCT_PACKAGES += ChannelSoundingTestApp
+-PRODUCT_PACKAGES += com.android.bluetooth.channelsoundingtestapp.xml
++# The test app requires its own privileged permission XML. Install them together.
++PRODUCT_PACKAGES_DEBUG += ChannelSoundingTestApp
+ PRODUCT_PACKAGES += BtVS
+ endif #TARGET_HAS_LOW_RAM
+ 

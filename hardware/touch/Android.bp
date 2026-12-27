@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+java_library {
+    name: "CloyuriTouchPolling",
+    srcs: ["src/**/*.java"],
+    visibility: ["//visibility:public"],
+}

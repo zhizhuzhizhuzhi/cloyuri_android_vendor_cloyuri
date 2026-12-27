@@ -1,0 +1,3 @@
+<resources>
+    <string name="dialer_default_class" translatable="false">com.android.dialer.app.DialtactsActivity</string>
+</resources>

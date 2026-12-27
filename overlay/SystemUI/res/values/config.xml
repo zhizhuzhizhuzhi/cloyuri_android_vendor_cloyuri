@@ -2,4 +2,5 @@
 <resources>
     <bool name="config_showActivity">false</bool>
     <bool name="config_show_wifi_standard">false</bool>
+    <integer name="doze_always_on_timeout">10000</integer>
 </resources>

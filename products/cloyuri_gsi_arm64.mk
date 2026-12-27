@@ -33,8 +33,5 @@ PRODUCT_SOURCE_ROOT_DIRS += \
     vendor/qcom/opensource/commonsys/android-feature-config \
     vendor/codeaurora/commonsys/telephony
 
-# Generic images expose the standard platform interfaces.
-$(call soong_config_set_bool,cloyuri_gallery,disable_c2pa,true)
-
 # GSI supplies userspace and uses the device kernel module partitions.
 TARGET_KERNEL_DLKM_DISABLE := true

@@ -9,7 +9,6 @@ public final class SecurityCenterApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        SecurityStore.restoreSystemApps(this);
         DynamicColors.applyToActivitiesIfAvailable(this);
     }
 }

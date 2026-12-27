@@ -1,4 +1,60 @@
 {
+  "apps/MiPush/MiPushManager.apk": {
+    "bytes": 8117808,
+    "sha256": "9d16c61079e6703083e960b11648dbb86e1026cb886cbbdbd3bcacddb60275e8"
+  },
+  "apps/MiPush/Xmsf.apk": {
+    "bytes": 8299601,
+    "sha256": "159cabae5ad0436aeaf6f5374742ec18084cc91e18ef0b604ce592108332ed33"
+  },
+  "apps/MiPush/lib/arm64-v8a/libandroidx.graphics.path.so": {
+    "bytes": 9952,
+    "sha256": "17ee8d0a8f3c2a7b7b2f0b4e1a93c09e4fbdd1c9bfb335fee238c2767c2c03c1"
+  },
+  "apps/MiPush/lib/arm64-v8a/libdatastore_shared_counter.so": {
+    "bytes": 10376,
+    "sha256": "11bd2537cc881528f7a249a74e42b87ff779ef99617b7cb93146ae9c1866a2d6"
+  },
+  "apps/MiPush/lib/arm64-v8a/libsqliteJni.so": {
+    "bytes": 1281456,
+    "sha256": "9d3ad85cca0b7b02e0fe31beec3f17c86cccdebf62e1d1c47ac46743f4967a99"
+  },
+  "apps/MiPush/lib/armeabi-v7a/libandroidx.graphics.path.so": {
+    "bytes": 7224,
+    "sha256": "fb5c883968299dda07f2c8552f506aa69a7fff988f8f56285744e08797c4f7cc"
+  },
+  "apps/MiPush/lib/armeabi-v7a/libdatastore_shared_counter.so": {
+    "bytes": 5864,
+    "sha256": "59a012cc84a626d52786eb91d12c94fc0be3088dc3bf3ca3ef2b1f4c63e7ef46"
+  },
+  "apps/MiPush/lib/armeabi-v7a/libsqliteJni.so": {
+    "bytes": 1254892,
+    "sha256": "d1bcd83899465f738a7e155007f318be8331bbae97b942cce5d29c24b633501e"
+  },
+  "apps/MiPush/lib/x86/libandroidx.graphics.path.so": {
+    "bytes": 8312,
+    "sha256": "eec49b40872d5cde5f5156c22c94eee46beaa2d03f603eafc7700c1e7ab7070c"
+  },
+  "apps/MiPush/lib/x86/libdatastore_shared_counter.so": {
+    "bytes": 6424,
+    "sha256": "0c89f3452dc26e63d5cb0ca583857ff05a8c00584f89c3fe3ced94461f14e87e"
+  },
+  "apps/MiPush/lib/x86/libsqliteJni.so": {
+    "bytes": 1140764,
+    "sha256": "b30393b5fd4414f5ccb52d20d70001ec5da6a47a7d455f7ccd36d502e70d45b9"
+  },
+  "apps/MiPush/lib/x86_64/libandroidx.graphics.path.so": {
+    "bytes": 10104,
+    "sha256": "c48fe70862aae15ba6fdb173d31a0285b3ae7ae2588f5d724f8d502a2208364c"
+  },
+  "apps/MiPush/lib/x86_64/libdatastore_shared_counter.so": {
+    "bytes": 7424,
+    "sha256": "e52c438933dd5b7347199cedd14d4c2fb552d300e190282405d5f022dc4d73d9"
+  },
+  "apps/MiPush/lib/x86_64/libsqliteJni.so": {
+    "bytes": 1189688,
+    "sha256": "0d1892faf4a90c1c99c375df704ac5dc498af492e71661fdda12c6a497a6691b"
+  },
   "fonts/expressive/GoogleSansClock-Regular.ttf": {
     "bytes": 131700,
     "sha256": "e173bded8a2a9a4d72b64af24208c3ef2d2f8e09ff2a4caf39efa6e277c70e20"

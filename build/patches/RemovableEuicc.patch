@@ -1,0 +1,1919 @@
+diff --git a/src/java/com/android/internal/telephony/euicc/EuiccCardController.java b/src/java/com/android/internal/telephony/euicc/EuiccCardController.java
+index 8170bcdb..5f8a73a1 100644
+--- a/src/java/com/android/internal/telephony/euicc/EuiccCardController.java
++++ b/src/java/com/android/internal/telephony/euicc/EuiccCardController.java
+@@ -218,6 +218,7 @@ public class EuiccCardController extends IEuiccCardController.Stub {
+     }
+
+     private UiccSlot getUiccSlotForEmbeddedCard(String cardId) {
++        if (TextUtils.isEmpty(cardId)) return null;
+         int slotId = mUiccController.getUiccSlotForCardId(cardId);
+         UiccSlot slot = mUiccController.getUiccSlot(slotId);
+         if (slot == null) {
+@@ -237,11 +238,11 @@ public class EuiccCardController extends IEuiccCardController.Stub {
+             return null;
+         }
+         UiccCard card = slot.getUiccCard();
+-        if (card == null) {
+-            loge("UiccCard is null. cardId : " + cardId);
++        if (!(card instanceof EuiccCard euiccCard)) {
++            loge("eUICC is no longer present");
+             return null;
+         }
+-        return (EuiccCard) card;
++        return euiccCard;
+     }
+
+     private EuiccPort getEuiccPortFromIccId(String cardId, String iccid) {
+@@ -416,7 +417,8 @@ public class EuiccCardController extends IEuiccCardController.Stub {
+         boolean isValidSlotPort = false;
+         // get the iccid whether or not the port is active
+         for (UiccSlot slot : mUiccController.getUiccSlots()) {
+-            if (slot.getEid().equals(cardId)) {
++            if (slot != null && slot.isEuicc() && !TextUtils.isEmpty(cardId)
++                    && cardId.equals(slot.getEid())) {
+                 // find the matching slot. first validate if the passing port index is valid.
+                 if (slot.isValidPortIndex(portIndex)) {
+                     isValidSlotPort = true;
+diff --git a/src/java/com/android/internal/telephony/euicc/EuiccConnector.java b/src/java/com/android/internal/telephony/euicc/EuiccConnector.java
+index b919bdd0..e5894586 100644
+--- a/src/java/com/android/internal/telephony/euicc/EuiccConnector.java
++++ b/src/java/com/android/internal/telephony/euicc/EuiccConnector.java
+@@ -767,6 +767,13 @@ public class EuiccConnector extends StateMachine implements ServiceConnection {
+                 onCommandStart(callback);
+                 final int cardId = message.arg1;
+                 final int slotId = getSlotIdFromCardId(cardId);
++                // Do not let the LPA interpret a removed card as "use the default slot".
++                // Only HALs without card IDs may rely on the legacy slotId == -1 fallback.
++                if (cardId >= 0 && slotId == SubscriptionManager.INVALID_SIM_SLOT_INDEX) {
++                    callback.onEuiccServiceUnavailable();
++                    onCommandEnd(callback);
++                    return HANDLED;
++                }
+                 try {
+                     switch (message.what) {
+                         case CMD_GET_EID: {
+@@ -1119,25 +1126,21 @@ public class EuiccConnector extends StateMachine implements ServiceConnection {
+         }
+         TelephonyManager tm = (TelephonyManager)
+                 mContext.getSystemService(Context.TELEPHONY_SERVICE);
+-        UiccSlotInfo[] slotInfos = tm.getUiccSlotsInfo();
+-        if (slotInfos == null || slotInfos.length == 0) {
+-            Log.e(TAG, "UiccSlotInfo is null or empty");
+-            return SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+-        }
+-        String cardIdString = UiccController.getInstance().convertToCardString(cardId);
+-        for (int slotIndex = 0; slotIndex < slotInfos.length; slotIndex++) {
+-            // Report Anomaly in case UiccSlotInfo is not.
+-            if (slotInfos[slotIndex] == null) {
+-                Log.i(TAG, "No UiccSlotInfo found for slotIndex: " + slotIndex);
+-                return SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+-            }
+-            String retrievedCardId = slotInfos[slotIndex] != null
+-                    ? slotInfos[slotIndex].getCardId() : null;
+-            if (IccUtils.compareIgnoreTrailingFs(cardIdString, retrievedCardId)) {
+-                return slotIndex;
++        return findEuiccSlot(tm.getUiccSlotsInfo(),
++                UiccController.getInstance().convertToCardString(cardId));
++    }
++
++    // Slot arrays can be sparse, especially when only the second physical tray is occupied.
++    @VisibleForTesting(visibility = PACKAGE)
++    public static int findEuiccSlot(UiccSlotInfo[] slots, String cardString) {
++        if (slots != null && !TextUtils.isEmpty(cardString)) {
++            for (int i = 0; i < slots.length; i++) {
++                if (slots[i] != null && slots[i].getIsEuicc()
++                        && IccUtils.compareIgnoreTrailingFs(cardString, slots[i].getCardId())) {
++                    return i;
++                }
+             }
+         }
+-        Log.i(TAG, "No UiccSlotInfo found for cardId: " + cardId);
+         return SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+     }
+
+diff --git a/src/java/com/android/internal/telephony/euicc/EuiccController.java b/src/java/com/android/internal/telephony/euicc/EuiccController.java
+index 2c81fb01..bda4d188 100644
+--- a/src/java/com/android/internal/telephony/euicc/EuiccController.java
++++ b/src/java/com/android/internal/telephony/euicc/EuiccController.java
+@@ -44,7 +44,6 @@ import android.service.euicc.EuiccService;
+ import android.service.euicc.GetDefaultDownloadableSubscriptionListResult;
+ import android.service.euicc.GetDownloadableSubscriptionMetadataResult;
+ import android.service.euicc.GetEuiccProfileInfoListResult;
+-import android.telephony.AnomalyReporter;
+ import android.telephony.SubscriptionInfo;
+ import android.telephony.SubscriptionManager;
+ import android.telephony.TelephonyFrameworkInitializer;
+@@ -52,7 +51,6 @@ import android.telephony.TelephonyManager;
+ import android.telephony.UiccAccessRule;
+ import android.telephony.UiccCardInfo;
+ import android.telephony.UiccPortInfo;
+-import android.telephony.UiccSlotInfo;
+ import android.telephony.euicc.DownloadableSubscription;
+ import android.telephony.euicc.EuiccCardManager.ResetOption;
+ import android.telephony.euicc.EuiccInfo;
+@@ -72,7 +70,6 @@ import com.android.internal.telephony.PhoneFactory;
+ import com.android.internal.telephony.euicc.EuiccConnector.OtaStatusChangedCallback;
+ import com.android.internal.telephony.flags.FeatureFlags;
+ import com.android.internal.telephony.subscription.SubscriptionManagerService;
+-import com.android.internal.telephony.uicc.IccUtils;
+ import com.android.internal.telephony.uicc.UiccController;
+ import com.android.internal.telephony.uicc.UiccPort;
+ import com.android.internal.telephony.uicc.UiccSlot;
+@@ -85,7 +82,6 @@ import java.util.Collections;
+ import java.util.List;
+ import java.util.Set;
+ import java.util.Stack;
+-import java.util.UUID;
+ import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicReference;
+@@ -210,6 +206,16 @@ public class EuiccController extends IEuiccController.Stub {
+             PendingIntent callbackIntent =
+                     resolutionIntent.getParcelableExtra(
+                             EuiccManager.EXTRA_EMBEDDED_SUBSCRIPTION_RESOLUTION_CALLBACK_INTENT);
++            // Consent is for the card that started the operation. Never apply it to a
++            // different default eUICC if the user removed the card while the UI was open.
++            int originalCardId = resolutionIntent.getIntExtra(
++                    EuiccService.EXTRA_RESOLUTION_CARD_ID, cardId);
++            if (originalCardId >= 0 && originalCardId != cardId) {
++                if (callbackIntent != null) {
++                    sendResult(callbackIntent, EuiccManager.EMBEDDED_SUBSCRIPTION_RESULT_ERROR, null);
++                }
++                return;
++            }
+             boolean usePortIndex = resolutionIntent.getBooleanExtra(
+                     EuiccService.EXTRA_RESOLUTION_USE_PORT_INDEX, false);
+             resolutionExtras.putBoolean(EuiccService.EXTRA_RESOLUTION_USE_PORT_INDEX, usePortIndex);
+@@ -1448,26 +1454,8 @@ public class EuiccController extends IEuiccController.Stub {
+      * Gets the slot index from the card ID.
+      */
+     private int getSlotIndexFromCardId(int cardId) {
+-        UiccSlotInfo[] slotInfos = mTelephonyManager.getUiccSlotsInfo();
+-        if (slotInfos == null || slotInfos.length == 0) {
+-            Log.e(TAG, "UiccSlotInfo is null or empty");
+-            return SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+-        }
+-        String cardIdString = UiccController.getInstance().convertToCardString(cardId);
+-        for (int slotIndex = 0; slotIndex < slotInfos.length; slotIndex++) {
+-            if (slotInfos[slotIndex] == null) {
+-                AnomalyReporter.reportAnomaly(
+-                        UUID.fromString("e9517acf-e1a1-455f-9231-1b5515a0d0eb"),
+-                        "EuiccController: Found UiccSlotInfo Null object.");
+-            }
+-            String retrievedCardId = slotInfos[slotIndex] != null
+-                    ? slotInfos[slotIndex].getCardId() : null;
+-            if (IccUtils.compareIgnoreTrailingFs(cardIdString, retrievedCardId)) {
+-                return slotIndex;
+-            }
+-        }
+-        Log.i(TAG, "No UiccSlotInfo found for cardId: " + cardId);
+-        return SubscriptionManager.INVALID_SIM_SLOT_INDEX;
++        return EuiccConnector.findEuiccSlot(mTelephonyManager.getUiccSlotsInfo(),
++                UiccController.getInstance().convertToCardString(cardId));
+     }
+
+     private boolean isRemovalNonEuiccSlotHasActiveSubscription() {
+diff --git a/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java b/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java
+index b653d5df..a7ef086d 100644
+--- a/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java
++++ b/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java
+@@ -1530,8 +1530,10 @@ public class SubscriptionManagerService extends ISub.Stub {
+                 }
+             }
+
+-            // The flag indicating getting successful result from EuiccController.
+-            boolean isProfileUpdateSuccessful = false;
++            // A refresh after a download may target just one card. Preserve subscriptions
++            // from other cards, including a built-in eUICC or a second removable eUICC.
++            Set<Integer> queriedCardIds = new ArraySet<>();
++            Set<String> queriedCardStrings = new ArraySet<>();
+
+             for (int cardId : cardIds) {
+                 GetEuiccProfileInfoListResult result = mEuiccController
+@@ -1549,10 +1551,17 @@ public class SubscriptionManagerService extends ISub.Stub {
+                     continue;
+                 }
+
+-                isProfileUpdateSuccessful = true;
+-
+-                if (result.getProfiles() == null || result.getProfiles().isEmpty()) {
+-                    loge("No profiles returned.");
++                if (result.getProfiles() == null) {
++                    loge("Missing eUICC profile list.");
++                    continue;
++                }
++                queriedCardIds.add(cardId);
++                // The database persists the card string. A SIM status update can refresh
++                // that field before its cached public card ID has been resolved.
++                String cardString = cardId >= 0 ? mUiccController.convertToCardString(cardId) : null;
++                if (!TextUtils.isEmpty(cardString)) queriedCardStrings.add(cardString);
++                if (result.getProfiles().isEmpty()) {
++                    log("eUICC has no profiles.");
+                     continue;
+                 }
+
+@@ -1628,7 +1637,7 @@ public class SubscriptionManagerService extends ISub.Stub {
+                     if (cardId >= 0 && mUiccController.getCardIdForDefaultEuicc()
+                             != TelephonyManager.UNSUPPORTED_CARD_ID) {
+                         builder.setCardId(cardId);
+-                        builder.setCardString(mUiccController.convertToCardString(cardId));
++                        if (!TextUtils.isEmpty(cardString)) builder.setCardString(cardString);
+                     }
+
+                     if (mFeatureFlags.supportPsimToEsimConversion()) {
+@@ -1644,7 +1653,7 @@ public class SubscriptionManagerService extends ISub.Stub {
+
+             // Marked the previous embedded subscriptions non-embedded if the latest profiles do
+             // not include them anymore.
+-            if (isProfileUpdateSuccessful) {
++            if (!queriedCardIds.isEmpty()) {
+                 // embeddedSubs contains all the existing embedded subs queried from EuiccManager,
+                 // including active or inactive. If there are any embedded subscription in the
+                 // database that is not in embeddedSubs, mark them as non-embedded. These were
+@@ -1652,6 +1661,9 @@ public class SubscriptionManagerService extends ISub.Stub {
+                 // behavior) and they don't show up in Settings SIM page.
+                 mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                         .filter(SubscriptionInfoInternal::isEmbedded)
++                        .filter(subInfo -> queriedCardIds.contains(subInfo.getCardId())
++                                || queriedCardStrings.contains(subInfo.getCardString())
++                                || queriedCardIds.contains(TelephonyManager.UNSUPPORTED_CARD_ID))
+                         .filter(subInfo -> !embeddedSubs.contains(subInfo.getSubscriptionId()))
+                         .forEach(subInfo -> {
+                             logl("updateEmbeddedSubscriptions: Mark the deleted sub "
+@@ -1693,10 +1705,14 @@ public class SubscriptionManagerService extends ISub.Stub {
+         if (uiccSlots != null) {
+             List<Integer> cardIds = new ArrayList<>();
+             for (UiccSlot uiccSlot : uiccSlots) {
+-                if (uiccSlot != null && uiccSlot.isEuicc() && uiccSlot.getUiccCard() != null) {
++                if (uiccSlot == null || !uiccSlot.isEuicc()) continue;
++                UiccCard card = uiccSlot.getUiccCard();
++                if (card != null) {
+                     int cardId = mUiccController.convertToPublicCardId(
+-                            uiccSlot.getUiccCard().getCardId());
+-                    cardIds.add(cardId);
++                            uiccSlot.isRemovable() ? uiccSlot.getEid() : card.getCardId());
++                    if (cardId != TelephonyManager.UNINITIALIZED_CARD_ID) {
++                        cardIds.add(cardId);
++                    }
+                 }
+             }
+             if (!cardIds.isEmpty()) {
+@@ -2588,10 +2604,21 @@ public class SubscriptionManagerService extends ISub.Stub {
+         // subscriptionInfos.
+         List<String> iccIds = getIccIdsOfInsertedPhysicalSims();
+
++        boolean euiccEnabled = mEuiccManager != null && mEuiccManager.isEnabled();
++        Set<Integer> removableCards = new ArraySet<>();
++        UiccSlot[] slots = mUiccController.getUiccSlots();
++        if (euiccEnabled && slots != null) {
++            for (UiccSlot slot : slots) {
++                if (slot != null && slot.isEuicc() && slot.isRemovable() && slot.isActive()) {
++                    removableCards.add(mUiccController.convertToPublicCardId(slot.getEid()));
++                }
++            }
++        }
+         return mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                 .filter(subInfo -> subInfo.isActive() || iccIds.contains(subInfo.getIccId())
+-                        || (mEuiccManager != null && mEuiccManager.isEnabled()
+-                        && subInfo.isEmbedded()));
++                        || (euiccEnabled && subInfo.isEmbedded()
++                        && (!subInfo.isRemovableEmbedded() || subInfo.getCardId() < 0
++                        || removableCards.contains(subInfo.getCardId()))));
+     }
+
+     /**
+diff --git a/src/java/com/android/internal/telephony/uicc/UiccController.java b/src/java/com/android/internal/telephony/uicc/UiccController.java
+index e04e6733..6e7b9b1f 100644
+--- a/src/java/com/android/internal/telephony/uicc/UiccController.java
++++ b/src/java/com/android/internal/telephony/uicc/UiccController.java
+@@ -36,6 +36,7 @@ import android.app.BroadcastOptions;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
++import android.content.pm.PackageManager;
+ import android.os.AsyncResult;
+ import android.os.Build;
+ import android.os.Handler;
+@@ -199,7 +200,8 @@ public class UiccController extends Handler {
+     // When we load the EID (either with slot status or from the EuiccCard), we set it to the eUICC
+     // with the lowest slot index.
+     // If EID is not supported (e.g. on HAL version < 1.2), we set it to UNSUPPORTED_CARD_ID
+-    private int mDefaultEuiccCardId;
++    private volatile int mDefaultEuiccCardId;
++    private final boolean mSupportsEuicc;
+
+     // Default Euicc Card ID used when the device is temporarily unable to read the EID (e.g. on HAL
+     // 1.2-1.3 if the eUICC is currently inactive). This value is only used within the
+@@ -322,6 +324,8 @@ public class UiccController extends Handler {
+         mEuiccSlots = mContext.getResources()
+                 .getIntArray(com.android.internal.R.array.non_removable_euicc_slots);
+         mHasBuiltInEuicc = hasBuiltInEuicc();
++        mSupportsEuicc = mContext.getPackageManager().hasSystemFeature(
++                PackageManager.FEATURE_TELEPHONY_EUICC);
+
+         PhoneConfigurationManager.registerForMultiSimConfigChange(
+                 this, EVENT_MULTI_SIM_CONFIG_CHANGED, null);
+@@ -713,6 +717,7 @@ public class UiccController extends Handler {
+                             uiccSlot.onRadioStateUnavailable(INVALID_PHONE_ID);
+                         }
+                     }
++                    refreshRemovableEuiccDefault();
+                     mIccChangedRegistrants.notifyRegistrants(new AsyncResult(null, phoneId, null));
+                     break;
+                 case EVENT_SIM_REFRESH:
+@@ -1162,6 +1167,10 @@ public class UiccController extends Handler {
+             slotId = index;
+         }
+
++        if (!isValidSlotIndex(slotId)) {
++            logel("Ignoring invalid physical slot " + slotId);
++            return;
++        }
+         mPhoneIdToSlotId[index] = slotId;
+
+         if (VDBG) logPhoneIdToSlotIdMapping();
+@@ -1174,10 +1183,32 @@ public class UiccController extends Handler {
+             setUiccSlot(slotId, new UiccSlot(mContext, true, mFeatureFlags));
+         }
+
+-        mUiccSlots[slotId].update(mCis[index], status, index, slotId);
++        UiccSlot slot = mUiccSlots[slotId];
++        CommandsInterface ci = mCis[index];
++        if (mSupportsEuicc && !isBuiltInEuiccSlot(slotId)
++                && slot.maybeProbeRemovableEuicc(ci, index, status,
++                        WorkerThread.getHandler().getLooper(), result -> {
++                    synchronized (mLock) {
++                        if (isValidPhoneIndex(index) && ci == mCis[index]
++                                && slot == getUiccSlotForPhone(index) && !isShuttingDown()) {
++                            applyCardStatus(result, index, mPhoneIdToSlotId[index]);
++                        }
++                    }
++                })) {
++            return;
++        }
++        applyCardStatus(status, index, slotId);
++    }
++
++    private void applyCardStatus(IccCardStatus status, int index, int slotId) {
++        UiccSlot slot = mUiccSlots[slotId];
++        String oldEid = slot.getUiccCard() instanceof EuiccCard oldCard ? oldCard.getEid() : null;
++        slot.update(mCis[index], status, index, slotId);
+
+-        UiccCard card = mUiccSlots[slotId].getUiccCard();
++        UiccCard card = slot.getUiccCard();
+         if (card == null) {
++            refreshRemovableEuiccDefault();
++            if (slot.isRemovable() && !TextUtils.isEmpty(oldEid)) broadcastSlotStatusChanged();
+             if (DBG) log("mUiccSlots[" + slotId + "] has no card. Notifying IccChangedRegistrants");
+             mIccChangedRegistrants.notifyRegistrants(new AsyncResult(null, index, null));
+             return;
+@@ -1192,7 +1223,7 @@ public class UiccController extends Handler {
+         }
+
+         String cardString = null;
+-        boolean isEuicc = mUiccSlots[slotId].isEuicc();
++        boolean isEuicc = card instanceof EuiccCard;
+         if (isEuicc) {
+             cardString = ((EuiccCard) card).getEid();
+         } else {
+@@ -1224,6 +1255,12 @@ public class UiccController extends Handler {
+             }
+         }
+
++        refreshRemovableEuiccDefault();
++        if (isEuicc && slot.isRemovable() && !TextUtils.isEmpty(cardString)
++                && !TextUtils.equals(oldEid, cardString)) {
++            // RadioConfig may have already announced an ordinary SIM, or never report an EID.
++            broadcastSlotStatusChanged();
++        }
+         if (DBG) log("Notifying IccChangedRegistrants");
+         mIccChangedRegistrants.notifyRegistrants(new AsyncResult(null, index, null));
+     }
+@@ -1305,6 +1342,7 @@ public class UiccController extends Handler {
+                 // first we try to populate UiccCardInfo using the UiccCard, but if it doesn't exist
+                 // (e.g. the slot is for an inactive eUICC) then we try using the UiccSlot.
+                 if (card != null) {
++                    isEuicc = card instanceof EuiccCard;
+                     if (isEuicc) {
+                         eid = ((EuiccCard) card).getEid();
+                         cardId = convertToPublicCardId(eid);
+@@ -1319,6 +1357,9 @@ public class UiccController extends Handler {
+                         String iccId = (port != null) ? port.getIccId() : null;
+                         cardId = convertToPublicCardId(iccId);
+                     }
++                } else if (isEuicc && isRemovable) {
++                    eid = slot.getEid();
++                    cardId = convertToPublicCardId(eid);
+                 } else {
+                     // This iccid is used for non Euicc only, so use default port index
+                     String iccId = slot.getIccId(TelephonyManager.DEFAULT_PORT_INDEX);
+@@ -1344,6 +1385,31 @@ public class UiccController extends Handler {
+         }
+     }
+
++    // Unlike an embedded chip a removable eUICC can disappear without an EID ever
++    // being reported by RadioConfig. Re-evaluate the default on either event stream.
++    private void refreshRemovableEuiccDefault() {
++        if (!mSupportsEuicc || mDefaultEuiccCardId == UNSUPPORTED_CARD_ID) return;
++        int candidate = UNINITIALIZED_CARD_ID;
++        for (UiccSlot slot : mUiccSlots) {
++            if (slot == null || !slot.isEuicc()) continue;
++            if (!slot.isRemovable()) {
++                // Preserve the platform's built-in slot priority, including inactive slots.
++                int id = convertToPublicCardId(slot.getEid());
++                if (id >= 0) {
++                    mDefaultEuiccCardId = id;
++                    return;
++                }
++                if (slot.isActive()) return;
++            } else if (candidate < 0 && slot.isActive()
++                    && slot.getCardState() == IccCardStatus.CardState.CARDSTATE_PRESENT) {
++                candidate = convertToPublicCardId(slot.getEid());
++            }
++        }
++        if (candidate >= 0 || !mHasBuiltInEuicc || mDefaultEuiccCardId >= 0) {
++            mDefaultEuiccCardId = candidate;
++        }
++    }
++
+     /**
+      * Get the card ID of the default eUICC.
+      */
+@@ -1472,7 +1538,16 @@ public class UiccController extends Handler {
+                 }
+             }
+
++            boolean requestStatus = mSupportsEuicc && !isBuiltInEuiccSlot(i)
++                    && mUiccSlots[i].needsFreshCardStatus(iss);
+             mUiccSlots[i].update(mCis, iss, i);
++            if (requestStatus) {
++                int phoneId = iss.mSimPortInfos[0].mLogicalSlotIndex;
++                if (isValidPhoneIndex(phoneId)) {
++                    mCis[phoneId].getIccCardStatus(
++                            obtainMessage(EVENT_GET_ICC_STATUS_DONE, phoneId));
++                }
++            }
+
+             if (mUiccSlots[i].isEuicc()) {
+                 if (isActive) {
+@@ -1482,7 +1557,9 @@ public class UiccController extends Handler {
+                         mHasActiveBuiltInEuicc = true;
+                     }
+                 }
+-                String eid = iss.eid;
++                // UiccSlot validates removable EIDs and also sees APDU-discovered cards.
++                String eid = mUiccSlots[i].isRemovable() || TextUtils.isEmpty(iss.eid)
++                        ? mUiccSlots[i].getEid() : iss.eid;
+                 if (TextUtils.isEmpty(eid)) {
+                     // iss.eid is not populated on HAL<1.4
+                     continue;
+@@ -1509,8 +1586,10 @@ public class UiccController extends Handler {
+             // correspond to any slot in mUiccSlots. This logic is still safe in that case because
+             // SlotStatus is only for HAL >= 1.2
+             for (int i = 0; i < numSlots; i++) {
+-                if (mUiccSlots[i].isEuicc()) {
+-                    String eid = status.get(i).eid;
++                UiccSlot slot = mUiccSlots[i];
++                if (slot.isEuicc() && slot.isRemovable() && slot.isActive()
++                        && slot.getCardState() == IccCardStatus.CardState.CARDSTATE_PRESENT) {
++                    String eid = slot.getEid();
+                     if (!TextUtils.isEmpty(eid)) {
+                         isDefaultEuiccCardIdSet = true;
+                         mDefaultEuiccCardId = convertToPublicCardId(eid);
+@@ -1539,7 +1618,7 @@ public class UiccController extends Handler {
+                 boolean defaultEuiccCardIdIsStillInserted = false;
+                 String cardString = mCardStrings.get(mDefaultEuiccCardId);
+                 for (UiccSlot slot : mUiccSlots) {
+-                    if (slot.getUiccCard() == null) {
++                    if (slot == null || slot.getUiccCard() == null) {
+                         continue;
+                     }
+                     if (cardString.equals(
+@@ -1563,13 +1642,19 @@ public class UiccController extends Handler {
+
+         if (VDBG) logPhoneIdToSlotIdMapping();
+
++        // The slot report is authoritative for built-in eUICCs, even inactive ones.
++        if (!isDefaultEuiccCardIdSet) refreshRemovableEuiccDefault();
++
+         // Correctness check: number of active ports should be valid
+         if (numActivePorts != mPhoneIdToSlotId.length) {
+             logel("Number of active ports " + numActivePorts
+                        + " does not match the number of Phones" + mPhoneIdToSlotId.length);
+         }
+
+-        // broadcast slot status changed
++        broadcastSlotStatusChanged();
++    }
++
++    private void broadcastSlotStatusChanged() {
+         final BroadcastOptions options = BroadcastOptions.makeBasic();
+         options.setBackgroundActivityStartsAllowed(true);
+         Intent intent = new Intent(TelephonyManager.ACTION_SIM_SLOT_STATUS_CHANGED);
+@@ -1682,9 +1767,9 @@ public class UiccController extends Handler {
+             return;
+         }
+         int slotId = mPhoneIdToSlotId[index];
+-        EuiccCard card = (EuiccCard) mUiccSlots[slotId].getUiccCard();
+-        if (card == null) {
+-            logel("onEidReady: UiccCard in slot " + slotId + " is null");
++        if (!isValidSlotIndex(slotId) || mUiccSlots[slotId] == null
++                || !(mUiccSlots[slotId].getUiccCard() instanceof EuiccCard card)) {
++            logel("onEidReady: eUICC removed from slot " + slotId);
+             return;
+         }
+
+@@ -1709,6 +1794,10 @@ public class UiccController extends Handler {
+             }
+         }
+         card.unregisterForEidReady(this);
++        refreshRemovableEuiccDefault();
++        if (mUiccSlots[slotId].isRemovable() && !TextUtils.isEmpty(eid)) {
++            broadcastSlotStatusChanged();
++        }
+     }
+
+     // Return true if the device has at least one built in eUICC based on the resource overlay
+diff --git a/src/java/com/android/internal/telephony/uicc/UiccSlot.java b/src/java/com/android/internal/telephony/uicc/UiccSlot.java
+index 700dd5fa..ea95caff 100644
+--- a/src/java/com/android/internal/telephony/uicc/UiccSlot.java
++++ b/src/java/com/android/internal/telephony/uicc/UiccSlot.java
+@@ -26,6 +26,7 @@ import android.content.DialogInterface;
+ import android.content.Intent;
+ import android.content.res.Resources;
+ import android.os.Handler;
++import android.os.Looper;
+ import android.os.Message;
+ import android.os.PowerManager;
+ import android.os.UserHandle;
+@@ -39,6 +40,7 @@ import android.util.Log;
+ import android.view.WindowManager;
+
+ import com.android.internal.R;
++import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.telephony.CommandsInterface;
+ import com.android.internal.telephony.IccCardConstants;
+ import com.android.internal.telephony.Phone;
+@@ -60,6 +62,7 @@ import java.util.Arrays;
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.function.Consumer;
+ import java.util.stream.Collectors;
+
+ /**
+@@ -92,6 +95,7 @@ public class UiccSlot extends Handler {
+     private boolean mIsEuicc;
+     private @VoltageClass int mMinimumVoltageClass;
+     private String mEid;
++    private RemovableEuiccProbe mProbe;
+     private AnswerToReset mAtr;
+     private boolean mIsRemovable;
+     private MultipleEnabledProfilesMode mSupportedMepMode;
+@@ -122,6 +126,60 @@ public class UiccSlot extends Handler {
+         mSupportedMepMode = MultipleEnabledProfilesMode.NONE;
+     }
+
++    /**
++     * Coalesce only the first card reports for this insertion while checking ISD-R. Never
++     * replace an active UiccProfile just to probe it. All callbacks use the controller looper.
++     */
++    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
++    public boolean maybeProbeRemovableEuicc(CommandsInterface ci, int phoneId,
++            IccCardStatus status, Looper worker, Consumer<IccCardStatus> resume) {
++        if (status.mCardState != CardState.CARDSTATE_PRESENT
++                || (mUiccCard != null && (mUiccCard instanceof EuiccCard
++                        || mUiccCard.getCardState() != CardState.CARDSTATE_ERROR))
++                || status.mSlotPortMapping.mPortIndex != TelephonyManager.DEFAULT_PORT_INDEX
++                || RemovableEuiccProbe.isValidEid(status.eid)) {
++            cancelProbe();
++            return false;
++        }
++        AnswerToReset atr = TextUtils.isEmpty(status.atr)
++                ? null : AnswerToReset.parseAtr(status.atr);
++        if ((atr != null && atr.isEuiccSupported()) || RemovableEuiccProbe.isValidEid(mEid)) {
++            cancelProbe();
++            return false;
++        }
++        if (mProbe != null && mProbe.matches(phoneId, status.atr, status.iccid)) {
++            mProbe.update(status);
++            return true;
++        }
++        cancelProbe();
++        mProbe = new RemovableEuiccProbe(worker, this, ci, phoneId, status, result -> {
++            mProbe = null;
++            resume.accept(result);
++        });
++        mProbe.start();
++        return true;
++    }
++
++    /** A slot report can supersede a pending probe before the radio sends a card report. */
++    boolean needsFreshCardStatus(IccSlotStatus status) {
++        if (status.cardState != CardState.CARDSTATE_PRESENT || status.mSimPortInfos.length == 0
++                || !status.mSimPortInfos[0].mPortActive) {
++            return false;
++        }
++        IccSimPortInfo port = status.mSimPortInfos[0];
++        return (mProbe != null
++                    && !mProbe.matches(port.mLogicalSlotIndex, status.atr, port.mIccId))
++                || (mUiccCard != null && !(mUiccCard instanceof EuiccCard)
++                    && RemovableEuiccProbe.isValidEid(status.eid));
++    }
++
++    private void cancelProbe() {
++        if (mProbe != null) {
++            mProbe.cancel();
++            mProbe = null;
++        }
++    }
++
+     /**
+      * Update slot. The main trigger for this is a change in the ICC Card status.
+      */
+@@ -135,6 +193,26 @@ public class UiccSlot extends Handler {
+             mIccIds.put(ics.mSlotPortMapping.mPortIndex, ics.iccid);
+             parseAtr(ics.atr);
+             mIsRemovable = isSlotRemovable(slotIndex);
++            boolean reclassified = false;
++            if (mIsRemovable && ics.mCardState.isCardPresent()) {
++                // Some modems return an EID only in slot status. Others never report it.
++                // Preserve a positive identification across profile refreshes with a blank ATR.
++                if (!RemovableEuiccProbe.isValidEid(ics.eid)) {
++                    ics.eid = RemovableEuiccProbe.isValidEid(mEid) ? mEid : null;
++                }
++                mIsEuicc |= RemovableEuiccProbe.isValidEid(ics.eid)
++                        || mUiccCard instanceof EuiccCard;
++                if (mIsEuicc && mUiccCard != null && !(mUiccCard instanceof EuiccCard)) {
++                    // A late EID/ATR changes the type of the same card. Do not prompt for
++                    // a reboot on devices without physical hot-swap support.
++                    reclassified = true;
++                    nullifyUiccCard(true);
++                }
++            } else if (mIsRemovable) {
++                mIsEuicc = ics.mCardState != CardState.CARDSTATE_ABSENT
++                        && mUiccCard instanceof EuiccCard;
++                mEid = null;
++            }
+             // Update supported MEP mode in IccCardStatus if the CardState is present.
+             if (ics.mCardState.isCardPresent()) {
+                 updateSupportedMepMode(ics.mSupportedMepMode);
+@@ -169,7 +247,7 @@ public class UiccSlot extends Handler {
+                     || mUiccCard == null) && mCardState.get(ics.mSlotPortMapping.mPortIndex)
+                     != CardState.CARDSTATE_ABSENT) {
+                 // No notification while we are just powering up
+-                if (radioState != TelephonyManager.RADIO_POWER_UNAVAILABLE
++                if (!reclassified && radioState != TelephonyManager.RADIO_POWER_UNAVAILABLE
+                         && mLastRadioState.getOrDefault(ics.mSlotPortMapping.mPortIndex,
+                         TelephonyManager.RADIO_POWER_UNAVAILABLE)
+                         != TelephonyManager.RADIO_POWER_UNAVAILABLE) {
+@@ -226,6 +304,24 @@ public class UiccSlot extends Handler {
+             parseAtr(iss.atr);
+             mEid = iss.eid;
+             mIsRemovable = isSlotRemovable(slotIndex);
++            if (mIsRemovable) {
++                if (!RemovableEuiccProbe.isValidEid(mEid)) mEid = null;
++                if (iss.cardState != CardState.CARDSTATE_PRESENT || simPortInfos.length == 0
++                        || !simPortInfos[0].mPortActive || needsFreshCardStatus(iss)) {
++                    cancelProbe();
++                }
++                // Card and slot updates are unordered. Keep the published type consistent
++                // with the live card until the next IccCardStatus creates its replacement.
++                if (mUiccCard != null) {
++                    mIsEuicc = mUiccCard instanceof EuiccCard;
++                } else {
++                    mIsEuicc |= RemovableEuiccProbe.isValidEid(iss.eid);
++                }
++                if (iss.cardState == CardState.CARDSTATE_ABSENT) {
++                    mIsEuicc = false;
++                    mEid = null;
++                }
++            }
+
+             for (int i = 0; i < simPortInfos.length; i++) {
+                 int phoneId = iss.mSimPortInfos[i].mLogicalSlotIndex;
+@@ -395,6 +491,11 @@ public class UiccSlot extends Handler {
+     }
+
+     private void updateCardStateAbsent(int radioState, int phoneId, int portIndex) {
++        cancelProbe();
++        if (mIsRemovable) {
++            mEid = null;
++            mIsEuicc = false;
++        }
+         // No notification while we are just powering up
+         if (radioState != TelephonyManager.RADIO_POWER_UNAVAILABLE
+                 && mLastRadioState.getOrDefault(
+@@ -417,6 +518,7 @@ public class UiccSlot extends Handler {
+     // unknown states. To mitigate this, we will us mStateIsUnknown to keep track. The sim is only
+     // unknown if we haven't heard from the radio or if the radio has become unavailable.
+     private void nullifyUiccCard(boolean stateUnknown) {
++        cancelProbe();
+         if (mUiccCard != null) {
+             mUiccCard.dispose();
+         }
+@@ -547,7 +649,12 @@ public class UiccSlot extends Handler {
+     }
+
+     public String getEid() {
+-        return mEid;
++        synchronized (mLock) {
++            if (mUiccCard instanceof EuiccCard card && !TextUtils.isEmpty(card.getEid())) {
++                return card.getEid();
++            }
++            return mEid;
++        }
+     }
+
+     public boolean isExtendedApduSupported() {
+@@ -687,6 +794,11 @@ public class UiccSlot extends Handler {
+      * Processes radio state unavailable event
+      */
+     public void onRadioStateUnavailable(int phoneId) {
++        cancelProbe();
++        if (mIsRemovable) {
++            mEid = null;
++            mIsEuicc = false;
++        }
+         int portIndex = getPortIndexFromPhoneId(phoneId);
+         disposeUiccCardIfNeeded(true /* sim state is unknown */, portIndex);
+
+diff --git a/src/java/com/android/internal/telephony/uicc/euicc/apdu/ApduSender.java b/src/java/com/android/internal/telephony/uicc/euicc/apdu/ApduSender.java
+index 1f2c88d3..df5e13d6 100644
+--- a/src/java/com/android/internal/telephony/uicc/euicc/apdu/ApduSender.java
++++ b/src/java/com/android/internal/telephony/uicc/euicc/apdu/ApduSender.java
+@@ -64,7 +64,7 @@ public class ApduSender {
+
+     private static final int WAIT_TIME_MS = 2000;
+     private static final String CHANNEL_ID_PRE = "esim-channel";
+-    static final String ISD_R_AID = "A0000005591010FFFFFFFF8900000100";
++    public static final String ISD_R_AID = "A0000005591010FFFFFFFF8900000100";
+     private static final String CHANNEL_RESPONSE_ID_PRE = "esim-res-id";
+
+     private final String mAid;
+@@ -88,6 +88,11 @@ public class ApduSender {
+     private boolean mChannelInUse;
+     private boolean mChannelOpened;
+
++    /** ISO 7816-4 logical channel coding for ES10 CLA bytes (channels 1 through 19). */
++    public static int channelBits(int channel) {
++        return channel < 4 ? channel : 0x40 | (channel - 4);
++    }
++
+     /**
+      * @param aid The AID that will be used to open a logical channel to.
+      */
+@@ -217,7 +222,7 @@ public class ApduSender {
+                             }
+                         }
+
+-                        if (channel == IccOpenLogicalChannelResponse.INVALID_CHANNEL
++                        if (channel <= 0 || channel > 19
+                                 || status != IccOpenLogicalChannelResponse.STATUS_NO_ERROR) {
+                             mChannelOpened = false;
+                             returnRespnseOrException(
+@@ -233,27 +238,80 @@ public class ApduSender {
+                                     handler);
+                             return;
+                         }
+-                        PreferenceManager.getDefaultSharedPreferences(mContext)
+-                                .edit()
+-                                .putInt(mChannelKey, channel)
+-                                .putString(mChannelResponseKey,
+-                                    Base64.encodeToString(selectResponse, Base64.DEFAULT)).apply();
+-                        mChannelOpened = true;
+-
+-                        RequestBuilder builder =
+-                                getRequestBuilderWithOpenedChannel(requestProvider,
+-                                        closeChannelImmediately, resultCallback, handler);
+-                        if (builder == null) {
++                        if (needsIsdRTemplate(selectResponse)) {
++                            // Some HALs return only a channel number or status words. The
++                            // eUICC version must come from the card, even on those modems.
++                            readIsdRTemplate(channel, selectResponse, requestProvider,
++                                    closeChannelImmediately, resultCallback, handler);
+                             return;
+                         }
+-
+-                        sendCommand(builder.getCommands(), 0 /* index */,
+-                                closeChannelImmediately, resultCallback, handler);
++                        finishOpen(channel, selectResponse, requestProvider, closeChannelImmediately,
++                                resultCallback, handler);
+                     }
+                 },
+                 handler);
+     }
+
++    private static boolean needsIsdRTemplate(byte[] response) {
++        if (response == null || response.length == 0) return true;
++        if (response.length != 2) return false;
++        int sw1 = response[0] & 0xFF;
++        int sw2 = response[1] & 0xFF;
++        return sw1 == SW1_MORE_RESPONSE || sw1 == SW1_NO_ERROR
++                || ((sw1 << 8) | sw2) == STATUS_NO_ERROR;
++    }
++
++    private void readIsdRTemplate(int channel, byte[] response, RequestProvider provider,
++            boolean closeImmediately, ApduSenderResultCallback callback, Handler handler) {
++        if (!ISD_R_AID.equals(mAid)) {
++            closeAndReturn(channel, null, new ApduException("Missing SELECT response"),
++                    callback, handler);
++            return;
++        }
++        // With 61xx the previous SELECT already has data ready. Otherwise reselect the
++        // ISD-R by DF name once, and fail if the card still supplies no template.
++        ApduCommand command = response != null && response.length == 2
++                && (response[0] & 0xFF) == SW1_MORE_RESPONSE
++                ? new ApduCommand(channel, 0, INS_GET_MORE_RESPONSE, 0, 0, response[1] & 0xFF, "")
++                : new ApduCommand(channel, 0, 0xA4, 0x04, 0, mAid.length() / 2, mAid);
++        mTransmitApdu.invoke(command, new AsyncResultCallback<IccIoResult>() {
++            @Override
++            public void onResult(IccIoResult response) {
++                getCompleteResponse(channel, response, null, new AsyncResultCallback<IccIoResult>() {
++                    @Override
++                    public void onResult(IccIoResult full) {
++                        int status = (full.sw1 << 8) | full.sw2;
++                        if (status != STATUS_NO_ERROR && full.sw1 != SW1_NO_ERROR) {
++                            closeAndReturn(channel, null, new ApduException(status),
++                                    callback, handler);
++                        } else if (full.payload == null || full.payload.length == 0) {
++                            closeAndReturn(channel, null, new ApduException("Missing ISD-R FCI"),
++                                    callback, handler);
++                        } else {
++                            finishOpen(channel, full.payload, provider, closeImmediately,
++                                    callback, handler);
++                        }
++                    }
++                }, handler);
++            }
++        }, handler);
++    }
++
++    private void finishOpen(int channel, byte[] selectResponse, RequestProvider provider,
++            boolean closeImmediately, ApduSenderResultCallback callback, Handler handler) {
++        PreferenceManager.getDefaultSharedPreferences(mContext)
++                .edit()
++                .putInt(mChannelKey, channel)
++                .putString(mChannelResponseKey,
++                        Base64.encodeToString(selectResponse, Base64.DEFAULT)).apply();
++        mChannelOpened = true;
++        RequestBuilder builder = getRequestBuilderWithOpenedChannel(provider,
++                closeImmediately, callback, handler);
++        if (builder != null) {
++            sendCommand(builder.getCommands(), 0 /* index */, closeImmediately, callback, handler);
++        }
++    }
++
+     /**
+      * Sends the current command and then continue to send the next one. If this is the last
+      * command or any error happens, {@code resultCallback} will be called.
+diff --git a/src/java/com/android/internal/telephony/uicc/euicc/apdu/OpenLogicalChannelInvocation.java b/src/java/com/android/internal/telephony/uicc/euicc/apdu/OpenLogicalChannelInvocation.java
+index caed9cfb..e0808367 100644
+--- a/src/java/com/android/internal/telephony/uicc/euicc/apdu/OpenLogicalChannelInvocation.java
++++ b/src/java/com/android/internal/telephony/uicc/euicc/apdu/OpenLogicalChannelInvocation.java
+@@ -53,8 +53,7 @@ class OpenLogicalChannelInvocation
+         IccOpenLogicalChannelResponse openChannelResp;
+         // The code below is copied from PhoneInterfaceManager.java.
+         // TODO: move this code into IccOpenLogicalChannelResponse so that it can be shared.
+-        if (ar.exception == null && ar.result != null) {
+-            int[] result = (int[]) ar.result;
++        if (ar.exception == null && ar.result instanceof int[] result && result.length > 0) {
+             int channel = result[0];
+             byte[] selectResponse = null;
+             if (result.length > 1) {
+diff --git a/src/java/com/android/internal/telephony/uicc/euicc/apdu/TransmitApduLogicalChannelInvocation.java b/src/java/com/android/internal/telephony/uicc/euicc/apdu/TransmitApduLogicalChannelInvocation.java
+index ca75beb5..fcfc64a2 100644
+--- a/src/java/com/android/internal/telephony/uicc/euicc/apdu/TransmitApduLogicalChannelInvocation.java
++++ b/src/java/com/android/internal/telephony/uicc/euicc/apdu/TransmitApduLogicalChannelInvocation.java
+@@ -47,9 +47,9 @@ public class TransmitApduLogicalChannelInvocation
+     @Override
+     protected void sendRequestMessage(ApduCommand command, Message msg) {
+         Rlog.v(LOG_TAG, "Send: " + command);
+-        mCi.iccTransmitApduLogicalChannel(command.channel, command.cla | command.channel,
+-                command.ins, command.p1, command.p2, command.p3, command.cmdHex, command.isEs10,
+-                msg);
++        int cla = command.cla | ApduSender.channelBits(command.channel);
++        mCi.iccTransmitApduLogicalChannel(command.channel, cla, command.ins, command.p1,
++                command.p2, command.p3, command.cmdHex, command.isEs10, msg);
+     }
+
+     @Override
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccConnectorTest.java b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccConnectorTest.java
+index a95d0d72..ce9d6bb0 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccConnectorTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccConnectorTest.java
+@@ -42,6 +42,8 @@ import android.service.euicc.EuiccService;
+ import android.service.euicc.IEuiccService;
+ import android.service.euicc.IGetAvailableMemoryInBytesCallback;
+ import android.service.euicc.IGetEidCallback;
++import android.telephony.SubscriptionManager;
++import android.telephony.UiccSlotInfo;
+
+ import androidx.test.runner.AndroidJUnit4;
+
+@@ -56,6 +58,7 @@ import org.mockito.Mockito;
+ import org.mockito.invocation.InvocationOnMock;
+ import org.mockito.stubbing.Answer;
+
++import java.util.List;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ import java.util.concurrent.atomic.AtomicReference;
+
+@@ -70,6 +73,7 @@ public class EuiccConnectorTest extends TelephonyTest {
+     private IEuiccService.Stub mEuiccService;
+
+     private static final int CARD_ID = 15;
++    private static final String EID = "89012345678901234567890123456789";
+     private static final int PORT_INDEX = 0;
+     private static final long AVAILABLE_MEMORY = 123L;
+
+@@ -80,6 +84,11 @@ public class EuiccConnectorTest extends TelephonyTest {
+         when(mEuiccService.queryLocalInterface(anyString())).thenReturn(mEuiccService);
+         when(mEuiccService.asBinder()).thenReturn(mEuiccService);
+         mLooper = new TestLooper();
++        UiccSlotInfo euicc = new UiccSlotInfo(true, EID, UiccSlotInfo.CARD_STATE_INFO_PRESENT,
++                false, true, List.of());
++        Mockito.lenient().when(mUiccController.convertToCardString(CARD_ID)).thenReturn(EID);
++        Mockito.lenient().when(mTelephonyManager.getUiccSlotsInfo())
++                .thenReturn(new UiccSlotInfo[] {null, euicc});
+     }
+
+     @After
+@@ -235,6 +244,30 @@ public class EuiccConnectorTest extends TelephonyTest {
+         assertSame(mConnector.mUnavailableState, mConnector.getCurrentState());
+     }
+
++    @Test
++    public void testSecondSlotAndRemovedCard() {
++        assertEquals(1, EuiccConnector.findEuiccSlot(mTelephonyManager.getUiccSlotsInfo(), EID));
++        assertEquals(SubscriptionManager.INVALID_SIM_SLOT_INDEX,
++                EuiccConnector.findEuiccSlot(mTelephonyManager.getUiccSlotsInfo(), null));
++        assertEquals(SubscriptionManager.INVALID_SIM_SLOT_INDEX,
++                EuiccConnector.findEuiccSlot(new UiccSlotInfo[] {null,
++                        new UiccSlotInfo(false, EID, UiccSlotInfo.CARD_STATE_INFO_PRESENT,
++                                false, true, List.of())}, EID));
++    }
++
++    @Test
++    public void testRemovedCardDoesNotRouteToDefault() throws Exception {
++        prepareEuiccApp(true, true, true);
++        mConnector = new EuiccConnector(mContext, mLooper.getLooper());
++        when(mTelephonyManager.getUiccSlotsInfo()).thenReturn(new UiccSlotInfo[] {null, null});
++        EuiccConnector.GetEidCommandCallback callback =
++                Mockito.mock(EuiccConnector.GetEidCommandCallback.class);
++        mConnector.getEid(CARD_ID, callback);
++        mLooper.dispatchAll();
++        Mockito.verify(callback).onEuiccServiceUnavailable();
++        Mockito.verify(mEuiccService, Mockito.never()).getEid(anyInt(), Mockito.any());
++    }
++
+     @Test
+     public void testCommandDispatch_success() throws Exception {
+         prepareEuiccApp(true /* hasPermission */, true /* requiresBindPermission */,
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccControllerTest.java b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccControllerTest.java
+index 76bf20fa..9e98deb9 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccControllerTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccControllerTest.java
+@@ -443,6 +443,22 @@ public class EuiccControllerTest extends TelephonyTest {
+                         TelephonyManager.UNSUPPORTED_CARD_ID));
+     }
+
++    @Test
++    public void testConsentCannotMoveToReplacementCard() throws Exception {
++        setHasWriteEmbeddedPermission(true);
++        EuiccOperation op = Mockito.mock(EuiccOperation.class);
++        PendingIntent callback = PendingIntent.getBroadcast(mContext, 0, new Intent(),
++                PendingIntent.FLAG_IMMUTABLE);
++        Intent resolution = new Intent(EuiccService.ACTION_RESOLVE_NO_PRIVILEGES)
++                .putExtra(EuiccController.EXTRA_OPERATION, op)
++                .putExtra(EuiccService.EXTRA_RESOLUTION_CARD_ID, REMOVABLE_CARD_ID)
++                .putExtra(EuiccManager.EXTRA_EMBEDDED_SUBSCRIPTION_RESOLUTION_CALLBACK_INTENT,
++                        callback);
++        mController.continueOperation(CARD_ID, resolution, new Bundle());
++        verifyIntentSent(EuiccManager.EMBEDDED_SUBSCRIPTION_RESULT_ERROR, 0);
++        verify(op, never()).continueOperation(anyInt(), any(), any());
++    }
++
+     @Test(expected = SecurityException.class)
+     public void testGetOtaStatus_noPrivileges() {
+         setHasWriteEmbeddedPermission(false /* hasPermission */);
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccSessionTest.java b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccSessionTest.java
+index e0a8a0da..590068ad 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccSessionTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/euicc/EuiccSessionTest.java
+@@ -104,6 +104,12 @@ public class EuiccSessionTest extends TelephonyTest {
+         mEuiccSession = new EuiccSession(mContext);
+     }
+
++    @After
++    @Override
++    public void tearDown() throws Exception {
++        super.tearDown();
++    }
++
+     @Test
+     public void startOneSession_featureOverlayDisabled_noop() throws Exception {
+         mEuiccSession.startSession(SESSION_ID_1);
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/subscription/SubscriptionManagerServiceTest.java b/tests/telephonytests/src/com/android/internal/telephony/subscription/SubscriptionManagerServiceTest.java
+index 02e00851..f7911e8f 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/subscription/SubscriptionManagerServiceTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/subscription/SubscriptionManagerServiceTest.java
+@@ -957,6 +957,70 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
+         assertThat(subInfo).isEqualTo(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo());
+     }
+
++    @Test
++    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
++    public void testRefreshRemovableEuiccPreservesOtherCards() {
++        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(1);
++        doReturn(FAKE_ICCID2).when(mUiccController).convertToCardString(2);
++        doReturn(new GetEuiccProfileInfoListResult(EuiccService.RESULT_OK,
++                new EuiccProfileInfo[] {new EuiccProfileInfo.Builder(FAKE_ICCID1).build()}, false))
++                .when(mEuiccController).blockingGetEuiccProfileInfoList(1);
++        doReturn(new GetEuiccProfileInfoListResult(EuiccService.RESULT_OK,
++                new EuiccProfileInfo[] {new EuiccProfileInfo.Builder(FAKE_ICCID2).build()}, true))
++                .when(mEuiccController).blockingGetEuiccProfileInfoList(2);
++        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1, 2), null);
++        processAllMessages();
++        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).isEmbedded())
++                .isTrue();
++        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(2)
++                .isRemovableEmbedded()).isTrue();
++
++        // A failed query must not be interpreted as deletion.
++        doReturn(null).when(mEuiccController).blockingGetEuiccProfileInfoList(1);
++        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1, 2), null);
++        processAllMessages();
++        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).isEmbedded())
++                .isTrue();
++
++        // Emptying card 2 must not remove the profile on card 1.
++        doReturn(new GetEuiccProfileInfoListResult(EuiccService.RESULT_OK,
++                new EuiccProfileInfo[0], true))
++                .when(mEuiccController).blockingGetEuiccProfileInfoList(2);
++        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(2), null);
++        processAllMessages();
++        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).isEmbedded())
++                .isTrue();
++        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(2).isEmbedded())
++                .isFalse();
++    }
++
++    @Test
++    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
++    public void testInactiveRemovableProfilesOnlyVisibleWhileCardInserted() {
++        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
++        doReturn(true).when(mEuiccManager).isEnabled();
++        doReturn(true).when(mUiccSlot).isEuicc();
++        doReturn(true).when(mUiccSlot).isRemovable();
++        doReturn(FAKE_ICCID1).when(mUiccSlot).getEid();
++        doReturn(1).when(mUiccController).convertToPublicCardId(FAKE_ICCID1);
++        doReturn(2).when(mUiccController).convertToPublicCardId(FAKE_ICCID2);
++        doReturn(new GetEuiccProfileInfoListResult(EuiccService.RESULT_OK,
++                new EuiccProfileInfo[] {new EuiccProfileInfo.Builder(FAKE_ICCID1).build()}, true))
++                .when(mEuiccController).blockingGetEuiccProfileInfoList(1);
++        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
++        processAllMessages();
++        assertThat(mSubscriptionManagerServiceUT.getAvailableSubscriptionInfoList(
++                CALLING_PACKAGE, CALLING_FEATURE)).hasSize(1);
++
++        // Keep eUICC enabled on a different card so the check cannot pass by feature gating.
++        doReturn(FAKE_ICCID2).when(mUiccSlot).getEid();
++        assertThat(mSubscriptionManagerServiceUT.getAvailableSubscriptionInfoList(
++                CALLING_PACKAGE, CALLING_FEATURE)).isEmpty();
++        doReturn(FAKE_ICCID1).when(mUiccSlot).getEid();
++        assertThat(mSubscriptionManagerServiceUT.getAvailableSubscriptionInfoList(
++                CALLING_PACKAGE, CALLING_FEATURE)).hasSize(1);
++    }
++
+     @Test
+     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+     public void testUpdateEmbeddedSubscriptions() {
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/uicc/UiccControllerTest.java b/tests/telephonytests/src/com/android/internal/telephony/uicc/UiccControllerTest.java
+index 990b28ab..bbd7dc42 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/uicc/UiccControllerTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/uicc/UiccControllerTest.java
+@@ -48,6 +48,7 @@ import androidx.test.filters.SmallTest;
+ import com.android.internal.telephony.TelephonyTest;
+ import com.android.internal.telephony.flags.Flags;
+ import com.android.internal.telephony.uicc.euicc.EuiccCard;
++import com.android.internal.telephony.util.WorkerThread;
+
+ import org.junit.After;
+ import org.junit.Before;
+@@ -97,6 +98,10 @@ public class UiccControllerTest extends TelephonyTest {
+     @Before
+     public void setUp() throws Exception {
+         super.setUp(getClass().getSimpleName());
++        // Drain the simulated ISD-R open and its callback with the rest of the card events.
++        WorkerThread.getHandler();
++        replaceInstance(WorkerThread.class, "sHandler", null,
++                new Handler(TestableLooper.get(this).getLooper()));
+         mMockedHandler = mock(Handler.class);
+         mIccCardStatus = mock(IccCardStatus.class);
+         mMockSlot = mock(UiccSlot.class);
+@@ -328,6 +333,50 @@ public class UiccControllerTest extends TelephonyTest {
+         assertEquals(0, mUiccControllerUT.convertToPublicCardId(iss.eid));
+     }
+
++    private void updateRemovableCard(IccCardStatus.CardState state, String eid) {
++        mIccCardStatus.mCardState = state;
++        mIccCardStatus.eid = eid;
++        mIccCardStatus.atr = "";
++        AsyncResult ar = new AsyncResult(0, mIccCardStatus, null);
++        mUiccControllerUT.handleMessage(Message.obtain(mUiccControllerUT,
++                EVENT_GET_ICC_STATUS_DONE, ar));
++        processAllMessages();
++    }
++
++    @Test
++    public void testRemovableEuiccDefaultTracksInsertionRemovalAndReplacement() {
++        mContextFixture.putBooleanResource(com.android.internal.R.bool.config_hotswapCapable, true);
++        String first = "89012345678901234567890123456789";
++        String second = "89012345678901234567890123456788";
++        updateRemovableCard(IccCardStatus.CardState.CARDSTATE_PRESENT, first);
++        UiccSlot slot = mUiccControllerUT.getUiccSlot(0);
++        assertTrue(slot.isRemovable());
++        assertTrue(slot.getUiccCard() instanceof EuiccCard);
++        int original = mUiccControllerUT.getCardIdForDefaultEuicc();
++        assertTrue(original >= 0);
++        assertEquals(first, mUiccControllerUT.convertToCardString(original));
++
++        // A second radio report can contain neither an ATR nor an EID.
++        updateRemovableCard(IccCardStatus.CardState.CARDSTATE_PRESENT, "");
++        assertEquals(first, slot.getEid());
++        assertEquals(original, mUiccControllerUT.getCardIdForDefaultEuicc());
++
++        updateRemovableCard(IccCardStatus.CardState.CARDSTATE_ABSENT, null);
++        assertNull(slot.getEid());
++        assertEquals(TelephonyManager.UNINITIALIZED_CARD_ID,
++                mUiccControllerUT.getCardIdForDefaultEuicc());
++        updateRemovableCard(IccCardStatus.CardState.CARDSTATE_PRESENT, null);
++        assertFalse(slot.isEuicc());
++        assertEquals(TelephonyManager.UNINITIALIZED_CARD_ID,
++                mUiccControllerUT.getCardIdForDefaultEuicc());
++
++        updateRemovableCard(IccCardStatus.CardState.CARDSTATE_PRESENT, second);
++        assertEquals(second, slot.getEid());
++        assertTrue(original != mUiccControllerUT.getCardIdForDefaultEuicc());
++        assertEquals(second, mUiccControllerUT.convertToCardString(
++                mUiccControllerUT.getCardIdForDefaultEuicc()));
++    }
++
+     @Test
+     public void testCardIdForDefaultEuicc() {
+         // Give UiccController a real context so it can use shared preferences
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/EuiccPortTest.java b/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/EuiccPortTest.java
+index f0f1af3a..b0ec38f0 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/EuiccPortTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/EuiccPortTest.java
+@@ -395,6 +395,35 @@ public class EuiccPortTest extends TelephonyTest {
+         verifyStoreData(channel, "BF3114A00C5A0A896700000000004523018101FF820102");
+     }
+
++    @Test
++    public void testGetEidWhenModemOnlyReturnsSuccessStatus() {
++        verifyEidWithStatusOnlySelect("9000", 0xA4);
++    }
++
++    @Test
++    public void testGetEidWhenModemLeavesTemplatePending() {
++        verifyEidWithStatusOnlySelect("6107", 0xC0);
++    }
++
++    private void verifyEidWithStatusOnlySelect(String status, int expectedInstruction) {
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, status);
++        String eid = "89012345678901234567890123456789";
++        LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "E00582030202009000",
++                "BF3E125A10" + eid + "9000");
++        LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, null);
++
++        ResultCaptor<String> result = new ResultCaptor<>();
++        mEuiccPort.getEid(result, mHandler);
++        processAllMessages();
++
++        assertEquals(eid, result.result);
++        verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel),
++                eq(expectedInstruction), anyInt(), eq(0), eq(expectedInstruction == 0xC0 ? 7 : 16),
++                any(), eq(true), any());
++        verifyStoreData(channel, "BF3E035C015A");
++        verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true), any());
++    }
++
+     @Test
+     public void testGetEid() {
+         int channel = mockLogicalChannelResponses("BF3E065A041A2B3C4D9000");
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/apdu/ApduSenderTest.java b/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/apdu/ApduSenderTest.java
+index 4e8a34b6..20f4503e 100644
+--- a/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/apdu/ApduSenderTest.java
++++ b/tests/telephonytests/src/com/android/internal/telephony/uicc/euicc/apdu/ApduSenderTest.java
+@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.ArgumentMatchers.anyBoolean;
+ import static org.mockito.ArgumentMatchers.anyInt;
+ import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.doAnswer;
+ import static org.mockito.Mockito.inOrder;
+ import static org.mockito.Mockito.doThrow;
+ import static org.mockito.Mockito.mock;
+@@ -33,7 +34,9 @@ import static org.mockito.Mockito.reset;
+ import static org.mockito.Mockito.times;
+ import static org.mockito.Mockito.verify;
+
++import android.os.AsyncResult;
+ import android.os.Handler;
++import android.os.Message;
+ import android.os.Looper;
+ import android.preference.PreferenceManager;
+ import android.telephony.IccOpenLogicalChannelResponse;
+@@ -88,6 +91,8 @@ public class ApduSenderTest extends TelephonyTest {
+
+     private static final int PHONE_ID = 0;
+     private static final String SESSION_ID = "TEST";
++    // Normal data-transfer tests start with a completed SELECT and a real version template.
++    private static final String ISD_R_FCI = "E00582030202009000";
+     // keep in sync with ApduSender.mChannelKey
+     private static final String SHARED_PREFS_KEY_CHANNEL_ID = "esim-channel_0";
+     // keep in sync with ApduSender.mChannelResponseKey
+@@ -165,6 +170,61 @@ public class ApduSenderTest extends TelephonyTest {
+         verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true /*isEs10*/), any());
+     }
+
++    @Test
++    public void testMissingSelectResponseReadsIsdRTemplate() throws Exception {
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "");
++        LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "6107",
++                "E00582030202009000", "AA9000");
++        LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, null);
++
++        mSender.send((selectResponse, builder) -> {
++            mSelectResponse = selectResponse;
++            builder.addApdu(0x80, 0xE2, 0x91, 0, 3, "BF2200");
++        }, mResponseCaptor, mHandler);
++        mLooper.processAllMessages();
++
++        assertEquals("E0058203020200", IccUtils.bytesToHexString(mSelectResponse));
++        assertEquals("AA", IccUtils.bytesToHexString(mResponseCaptor.response));
++        verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel), eq(0xA4),
++                eq(4), eq(0), eq(16), eq(ApduSender.ISD_R_AID), eq(true), any());
++        verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true), any());
++    }
++
++    @Test
++    public void testExtendedChannelForSelectAndEs10() {
++        int channel = 5;
++        doAnswer(invocation -> {
++            Message result = invocation.getArgument(2);
++            AsyncResult.forMessage(result, new int[] {channel}, null);
++            result.sendToTarget();
++            return null;
++        }).when(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
++        LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel,
++                "E00582030202009000", "AA9000");
++        LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, null);
++        mSender.send((response, builder) -> builder.addApdu(0x80, 0xE2, 0x91, 0, 3, "BF2200"),
++                mResponseCaptor, mHandler);
++        mLooper.processAllMessages();
++        verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(0x41), eq(0xA4),
++                eq(4), eq(0), eq(16), eq(ApduSender.ISD_R_AID), eq(true), any());
++        verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(0xC1), eq(0xE2),
++                eq(0x91), eq(0), eq(3), eq("BF2200"), eq(true), any());
++        assertEquals("AA", IccUtils.bytesToHexString(mResponseCaptor.response));
++    }
++
++    @Test
++    public void testFailedReselectReleasesChannel() throws Exception {
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "");
++        LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "6A82");
++        LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, null);
++        mSender.send((response, builder) -> mSelectResponse = response, mResponseCaptor, mHandler);
++        mLooper.processAllMessages();
++        assertNull(mSelectResponse);
++        assertTrue(mResponseCaptor.exception instanceof ApduException);
++        verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true), any());
++        checkChannelLock();
++    }
++
+     @Test
+     public void testOpenChannelErrorStatus() throws Exception {
+         LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi,
+@@ -182,7 +242,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSend() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A1A1A19000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+
+@@ -200,7 +260,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendMultiApdus() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A19000", "A29000",
+                 "A39000", "A49000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -229,7 +289,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendMultiApdusStopEarly() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A19000", "A29000",
+                 "A39000", "A49000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -254,7 +314,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendLongResponse() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A1A1A16104",
+                 "B2B2B2B26102", "C3C39000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -274,7 +334,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendStoreDataLongDataLongResponse() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A19000", "9000", "9000",
+                 "B22B6103", "B2222B9000", "C39000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -306,7 +366,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendStoreDataLongDataMod0() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "9000", "B2222B9000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+
+@@ -328,7 +388,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendStoreDataLen0() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "B2222B9000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+
+@@ -344,7 +404,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendErrorResponseInMiddle() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A19000", "9000",
+                 "B22B6103", "6985");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -373,7 +433,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testChannelAlreadyOpened() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+
+         ResponseCaptor outerResponseCaptor = new ResponseCaptor();
+@@ -394,7 +454,7 @@ public class ApduSenderTest extends TelephonyTest {
+     public void testSend_OpenChannelFailedNoSuchElement_useChannelInSharedPreference()
+             throws Exception {
+         // Open a channel but not close, by making CI.iccTransmitApduLogicalChannel throw.
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         doThrow(new RuntimeException()).when(mMockCi).iccTransmitApduLogicalChannel(
+                 eq(channel), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), any(),
+                 anyBoolean(), any());
+@@ -426,7 +486,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSend_euiccSession_shouldNotCloseChannel() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A1A1A19000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+         EuiccSession.get(mContext).startSession(SESSION_ID);
+@@ -446,7 +506,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSend_euiccSession_sendFailure_shouldCloseChannel() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         // Send failure: `sw1:0x6f sw2:0x0 Error: technical problem with no diagnostic given`
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "6F00");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -467,7 +527,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendTwice_euiccSession_shouldOpenChannelOnceNotCloseChannel() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(
+                     mMockCi, channel, "A1A1A19000", "A1A1A19000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -493,7 +553,7 @@ public class ApduSenderTest extends TelephonyTest {
+
+     @Test
+     public void testSendTwice_thenEndSession() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel,
+                 "A1A1A19000", "A1A1A19000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+@@ -537,7 +597,7 @@ public class ApduSenderTest extends TelephonyTest {
+      * Same as testSend(), but not verifying mMockCi interactions.
+      */
+     private void checkChannelLock() throws Exception {
+-        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, "9000");
++        int channel = LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi, ISD_R_FCI);
+         LogicalChannelMocker.mockSendToLogicalChannel(mMockCi, channel, "A1A1A19000");
+         LogicalChannelMocker.mockCloseLogicalChannel(mMockCi, channel, /* error= */ null);
+
+diff --git a/src/java/com/android/internal/telephony/uicc/RemovableEuiccProbe.java b/src/java/com/android/internal/telephony/uicc/RemovableEuiccProbe.java
+new file mode 100644
+index 00000000..381007c3
+--- /dev/null
++++ b/src/java/com/android/internal/telephony/uicc/RemovableEuiccProbe.java
+@@ -0,0 +1,203 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package com.android.internal.telephony.uicc;
++
++import android.os.AsyncResult;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Message;
++import android.text.TextUtils;
++
++import com.android.internal.telephony.CommandsInterface;
++import com.android.internal.telephony.uicc.IccCardStatus.CardState;
++import com.android.internal.telephony.uicc.euicc.apdu.ApduSender;
++
++import java.io.ByteArrayOutputStream;
++import java.util.Arrays;
++import java.util.Objects;
++import java.util.function.Consumer;
++
++/**
++ * One read-only ES10c GetEID on an inserted card that did not advertise eUICC in its ATR.
++ * Handle the channel on the telephony worker so the phone main thread can finish starting
++ * up. Only the controller looper can update, time out or publish a pending card.
++ * Never borrow a cached LPA channel.
++ */
++final class RemovableEuiccProbe extends Handler {
++    // GetEuiccDataRequest { tagList [EID] }, GSMA SGP.22.
++    private static final String GET_EID = "BF3E035C015A";
++    private static final int OPEN = 1;
++    private static final int TRANSMIT = 2;
++    private static final int CLOSE = 3;
++    // Never gate ordinary SIM initialization indefinitely on a modem response.
++    static final int TIMEOUT_MS = 2000;
++    private static final int MAX_RESPONSE_BYTES = 64;
++
++    private final CommandsInterface mCi;
++    private final int mPhoneId;
++    private final Handler mOwner;
++    private final Consumer<IccCardStatus> mResult;
++    // Owned by the controller. Cancellation also invalidates an already posted completion.
++    private IccCardStatus mStatus;
++    private final Runnable mDeadline = () -> publish(true);
++    private volatile boolean mCancelled;
++    private volatile String mEid;
++
++    // Worker looper only.
++    private final ByteArrayOutputStream mResponse = new ByteArrayOutputStream();
++    private boolean mFinished;
++    private int mChannel;
++    private int mMoreResponses;
++
++    RemovableEuiccProbe(Looper worker, Handler owner, CommandsInterface ci, int phoneId,
++            IccCardStatus status, Consumer<IccCardStatus> result) {
++        super(worker);
++        mOwner = owner;
++        mCi = ci;
++        mPhoneId = phoneId;
++        mStatus = status;
++        mResult = result;
++    }
++
++    void start() {
++        // The worker can already be busy refreshing subscriptions on another SIM.
++        // Bound even the time spent waiting for the worker to start the probe.
++        mOwner.postDelayed(mDeadline, TIMEOUT_MS);
++        post(this::openChannel);
++    }
++
++    private void openChannel() {
++        if (mCancelled) return;
++        try {
++            mCi.iccOpenLogicalChannel(ApduSender.ISD_R_AID, 0, obtainMessage(OPEN));
++        } catch (RuntimeException unavailable) {
++            sendEmptyMessage(OPEN);
++        }
++    }
++
++    boolean matches(int phoneId, String atr, String iccid) {
++        return !mCancelled && phoneId == mPhoneId
++                && (TextUtils.isEmpty(atr) || TextUtils.isEmpty(mStatus.atr)
++                    || Objects.equals(atr, mStatus.atr))
++                && (TextUtils.isEmpty(iccid) || TextUtils.isEmpty(mStatus.iccid)
++                    || IccUtils.compareIgnoreTrailingFs(iccid, mStatus.iccid));
++    }
++
++    void update(IccCardStatus status) {
++        mStatus = status;
++    }
++
++    void cancel() {
++        mCancelled = true;
++        mOwner.removeCallbacks(mDeadline);
++        mStatus = null;
++        post(this::finish);
++    }
++
++    private void closeChannel() {
++        if (mChannel > 0) {
++            int channel = mChannel;
++            mChannel = 0;
++            try {
++                mCi.iccCloseLogicalChannel(channel, true /* isEs10 */, obtainMessage(CLOSE));
++            } catch (RuntimeException unavailable) {
++                sendEmptyMessage(CLOSE);
++            }
++        }
++    }
++
++    private void transmit(int cla, int ins, int p1, int length, String data) {
++        try {
++            mCi.iccTransmitApduLogicalChannel(mChannel, cla, ins, p1, 0, length, data,
++                    true /* isEs10 */, obtainMessage(TRANSMIT));
++        } catch (RuntimeException unavailable) {
++            closeChannel();
++        }
++    }
++
++    private void finish() {
++        if (mFinished) return;
++        mFinished = true;
++        closeChannel();
++        if (!mCancelled) mOwner.post(() -> publish(false));
++    }
++
++    private void publish(boolean timedOut) {
++        if (mCancelled || mStatus == null) return;
++        IccCardStatus status = mStatus;
++        String eid = mEid;
++        if (timedOut) {
++            cancel();
++        } else {
++            mOwner.removeCallbacks(mDeadline);
++            mStatus = null;
++        }
++        if (eid != null && status.mCardState == CardState.CARDSTATE_PRESENT) {
++            status.eid = eid;
++        }
++        mResult.accept(status);
++    }
++
++    @Override
++    public void handleMessage(Message msg) {
++        if (msg.what == CLOSE) {
++            finish();
++            return;
++        }
++        AsyncResult ar = (AsyncResult) msg.obj;
++        if (msg.what == OPEN) {
++            if (ar == null || ar.exception != null || !(ar.result instanceof int[] response)
++                    || response.length == 0 || response[0] <= 0 || response[0] > 19) {
++                finish();
++                return;
++            }
++            mChannel = response[0];
++            if (mFinished || mCancelled) {
++                closeChannel(); // Late successful open after timeout, removal or remapping.
++                return;
++            }
++            transmit(0x80 | ApduSender.channelBits(mChannel), 0xE2, 0x91,
++                    GET_EID.length() / 2, GET_EID);
++        } else if (msg.what == TRANSMIT && mChannel > 0 && !mCancelled && !mFinished) {
++            if (ar != null && ar.exception == null && ar.result instanceof IccIoResult io) {
++                byte[] data = io.payload;
++                if (data != null) {
++                    if (data.length > MAX_RESPONSE_BYTES - mResponse.size()) {
++                        closeChannel();
++                        return;
++                    }
++                    mResponse.write(data, 0, data.length);
++                }
++                if (io.sw1 == 0x61 && mMoreResponses++ < 4) {
++                    transmit(ApduSender.channelBits(mChannel), 0xC0, 0, io.sw2, "");
++                    return;
++                }
++                if ((io.sw1 == 0x90 && io.sw2 == 0) || io.sw1 == 0x91) {
++                    mEid = parseEid(mResponse.toByteArray());
++                }
++            }
++            closeChannel();
++        }
++    }
++
++    private static String parseEid(byte[] data) {
++        // The complete DER response must be BF3E 12 5A 10 followed by exactly 16 BCD octets.
++        if (data == null || data.length != 21 || data[0] != (byte) 0xBF || data[1] != 0x3E
++                || data[2] != 0x12 || data[3] != 0x5A || data[4] != 0x10) {
++            return null;
++        }
++        String eid = IccUtils.bytesToHexString(Arrays.copyOfRange(data, 5, 21));
++        return isValidEid(eid) ? eid : null;
++    }
++
++    static boolean isValidEid(String eid) {
++        if (eid == null || eid.length() != 32) return false;
++        boolean nonzero = false;
++        for (int i = 0; i < eid.length(); i++) {
++            char c = eid.charAt(i);
++            if (c < '0' || c > '9') return false;
++            nonzero |= c != '0';
++        }
++        return nonzero;
++    }
++}
+diff --git a/tests/telephonytests/src/com/android/internal/telephony/uicc/RemovableEuiccProbeTest.java b/tests/telephonytests/src/com/android/internal/telephony/uicc/RemovableEuiccProbeTest.java
+new file mode 100644
+index 00000000..9aaaf5f9
+--- /dev/null
++++ b/tests/telephonytests/src/com/android/internal/telephony/uicc/RemovableEuiccProbeTest.java
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package com.android.internal.telephony.uicc;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertSame;
++import static org.junit.Assert.assertTrue;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyBoolean;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.doAnswer;
++import static org.mockito.Mockito.doThrow;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++
++import android.os.AsyncResult;
++import android.os.Message;
++import android.os.test.TestLooper;
++
++import androidx.test.runner.AndroidJUnit4;
++
++import com.android.internal.telephony.CommandsInterface;
++import com.android.internal.telephony.flags.FeatureFlags;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++import java.util.ArrayList;
++import java.util.List;
++
++@RunWith(AndroidJUnit4.class)
++public class RemovableEuiccProbeTest {
++    private static final String EID = "89012345678901234567890123456789";
++    private static final String RESPONSE = "BF3E125A10" + EID;
++    private static final String ISD_R = "A0000005591010FFFFFFFF8900000100";
++
++    private final List<IccCardStatus> mResults = new ArrayList<>();
++    private final CommandsInterface mCi = mock(CommandsInterface.class);
++    private final IccCardStatus mStatus = newStatus();
++    private TestLooper mLooper;
++    private UiccSlot mSlot;
++    private Message mOpen;
++    private Message mTransmit;
++    private Message mClose;
++
++    private static IccCardStatus newStatus() {
++        IccCardStatus status = new IccCardStatus();
++        status.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
++        status.mSlotPortMapping = new IccSlotPortMapping();
++        status.atr = "3B00";
++        status.iccid = "123456789";
++        return status;
++    }
++
++    @Before
++    public void setUp() {
++        mLooper = new TestLooper();
++        mSlot = new UiccSlot(null, true, mock(FeatureFlags.class));
++        doAnswer(call -> {
++            mOpen = call.getArgument(2);
++            return null;
++        }).when(mCi).iccOpenLogicalChannel(anyString(), anyInt(), any());
++        doAnswer(call -> {
++            mTransmit = call.getArgument(8);
++            return null;
++        }).when(mCi).iccTransmitApduLogicalChannel(anyInt(), anyInt(), anyInt(), anyInt(),
++                anyInt(), anyInt(), anyString(), anyBoolean(), any());
++        doAnswer(call -> {
++            mClose = call.getArgument(2);
++            return null;
++        }).when(mCi).iccCloseLogicalChannel(anyInt(), anyBoolean(), any());
++    }
++
++    private boolean start(IccCardStatus status) {
++        boolean pending = mSlot.maybeProbeRemovableEuicc(mCi, 1, status, mLooper.getLooper(),
++                mResults::add);
++        mLooper.dispatchAll();
++        return pending;
++    }
++
++    private void reply(Message request, Object result) {
++        AsyncResult.forMessage(request, result, null);
++        request.sendToTarget();
++        mLooper.dispatchAll();
++    }
++
++    private void timeout() {
++        mLooper.moveTimeForward(RemovableEuiccProbe.TIMEOUT_MS + 1);
++        mLooper.dispatchAll();
++    }
++
++    @Test
++    public void ordinarySimNoIsdRResumesImmediately() {
++        assertTrue(start(mStatus));
++        AsyncResult.forMessage(mOpen, null, new RuntimeException("NO_SUCH_ELEMENT"));
++        mOpen.sendToTarget();
++        mLooper.dispatchAll();
++        assertEquals(List.of(mStatus), mResults);
++        assertNull(mStatus.eid);
++        assertNull(mTransmit);
++        assertNull(mClose);
++        timeout();
++        assertEquals(1, mResults.size());
++    }
++
++    @Test
++    public void knownEidOrAbsentNeedsNoProbe() {
++        mStatus.eid = EID;
++        assertFalse(start(mStatus));
++        mStatus.eid = "";
++        mStatus.atr = "3F979580BFFE8210428031A073BE211797";
++        assertFalse(start(mStatus));
++        mStatus.atr = "3B00";
++        mStatus.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
++        assertFalse(start(mStatus));
++        verify(mCi, never()).iccOpenLogicalChannel(anyString(), anyInt(), any());
++    }
++
++    @Test
++    public void coalescesReportsAndClosesBeforePublishingEid() {
++        assertTrue(start(mStatus));
++        IccCardStatus latest = newStatus();
++        latest.iccid += "F";
++        assertTrue(start(latest));
++        verify(mCi).iccOpenLogicalChannel(ISD_R, 0, mOpen);
++        reply(mOpen, new int[] {1});
++        verify(mCi).iccTransmitApduLogicalChannel(1, 0x81, 0xE2, 0x91, 0, 6,
++                "BF3E035C015A", true, mTransmit);
++        reply(mTransmit, new IccIoResult(0x90, 0, RESPONSE));
++        assertTrue(mResults.isEmpty());
++        verify(mCi).iccCloseLogicalChannel(1, true, mClose);
++        reply(mClose, null);
++        assertSame(latest, mResults.get(0));
++        assertNull(mStatus.eid);
++        assertEquals(EID, latest.eid);
++        timeout();
++        assertEquals(1, mResults.size());
++    }
++
++    @Test
++    public void getResponseOnExtendedLogicalChannel() {
++        assertTrue(start(mStatus));
++        reply(mOpen, new int[] {5});
++        verify(mCi).iccTransmitApduLogicalChannel(5, 0xC1, 0xE2, 0x91, 0, 6,
++                "BF3E035C015A", true, mTransmit);
++        reply(mTransmit, new IccIoResult(0x61, 16, "BF3E125A10"));
++        verify(mCi).iccTransmitApduLogicalChannel(5, 0x41, 0xC0, 0, 0, 16, "", true, mTransmit);
++        reply(mTransmit, new IccIoResult(0x91, 1, EID));
++        reply(mClose, null);
++        assertEquals(EID, mResults.get(0).eid);
++    }
++
++    @Test
++    public void busyWorkerCannotHoldUpOrdinarySim() {
++        TestLooper worker = new TestLooper();
++        assertTrue(mSlot.maybeProbeRemovableEuicc(mCi, 1, mStatus, worker.getLooper(),
++                mResults::add));
++        timeout();
++        assertEquals(List.of(mStatus), mResults);
++        worker.dispatchAll();
++        mLooper.dispatchAll();
++        verify(mCi, never()).iccOpenLogicalChannel(anyString(), anyInt(), any());
++        assertEquals(1, mResults.size());
++    }
++
++    @Test
++    public void noRadioResponseAndLateOpen() {
++        assertTrue(start(mStatus));
++        timeout();
++        assertEquals(List.of(mStatus), mResults);
++        reply(mOpen, new int[] {2});
++        assertNull(mTransmit);
++        verify(mCi).iccCloseLogicalChannel(2, true, mClose);
++        reply(mClose, null);
++        assertEquals(1, mResults.size());
++        assertNull(mStatus.eid);
++    }
++
++    @Test
++    public void removalDiscardsPendingReplyAndClosesChannel() {
++        assertTrue(start(mStatus));
++        reply(mOpen, new int[] {1});
++        IccCardStatus absent = newStatus();
++        absent.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
++        assertFalse(start(absent));
++        verify(mCi).iccCloseLogicalChannel(1, true, mClose);
++        reply(mTransmit, new IccIoResult(0x90, 0, RESPONSE));
++        reply(mClose, null);
++        timeout();
++        assertTrue(mResults.isEmpty());
++        assertNull(mStatus.eid);
++    }
++
++    @Test
++    public void replacementCannotInheritPreviousEid() {
++        assertTrue(start(mStatus));
++        Message firstOpen = mOpen;
++        IccCardStatus replacement = newStatus();
++        replacement.iccid = "123456780";
++        assertTrue(start(replacement));
++        reply(firstOpen, new int[] {1});
++        reply(mClose, null);
++        assertTrue(mResults.isEmpty());
++        reply(mOpen, new int[0]);
++        assertEquals(List.of(replacement), mResults);
++        assertNull(replacement.eid);
++    }
++
++    @Test
++    public void rejectedCommandCannotIdentifyEuicc() {
++        assertTrue(start(mStatus));
++        reply(mOpen, new int[] {1});
++        reply(mTransmit, new IccIoResult(0x6A, 0x82, RESPONSE));
++        reply(mClose, null);
++        assertNull(mResults.get(0).eid);
++    }
++
++    @Test
++    public void unsupportedRadioMethodFallsBack() {
++        doThrow(new UnsupportedOperationException()).when(mCi)
++                .iccOpenLogicalChannel(anyString(), anyInt(), any());
++        assertTrue(start(mStatus));
++        mLooper.dispatchAll();
++        assertEquals(List.of(mStatus), mResults);
++        assertNull(mStatus.eid);
++    }
++
++    @Test
++    public void interruptedTransmitIgnoresLateReply() {
++        assertTrue(start(mStatus));
++        reply(mOpen, new int[] {2});
++        timeout();
++        verify(mCi).iccCloseLogicalChannel(2, true, mClose);
++        reply(mTransmit, new IccIoResult(0x90, 0, RESPONSE));
++        reply(mClose, null);
++        assertEquals(List.of(mStatus), mResults);
++        assertNull(mStatus.eid);
++    }
++
++    @Test
++    public void unresponsiveCloseDoesNotBlockPublishing() {
++        assertTrue(start(mStatus));
++        reply(mOpen, new int[] {2});
++        reply(mTransmit, new IccIoResult(0x90, 0, RESPONSE));
++        timeout();
++        assertEquals(EID, mResults.get(0).eid);
++        reply(mClose, null);
++        assertEquals(1, mResults.size());
++    }
++
++    @Test
++    public void rejectsMalformedEid() {
++        for (String encoded : List.of("BF3E", "BF3E125A10" + EID + "00", "BF3E125B10" + EID,
++                "BF3E125A0F" + EID, "BF3E125A10" + EID.substring(0, 31) + "F",
++                "BF3E125A1000000000000000000000000000000000")) {
++            IccCardStatus card = newStatus();
++            assertTrue(start(card));
++            reply(mOpen, new int[] {1});
++            reply(mTransmit, new IccIoResult(0x90, 0, encoded));
++            reply(mClose, null);
++            assertSame(card, mResults.get(mResults.size() - 1));
++            assertNull(card.eid);
++        }
++    }
++}

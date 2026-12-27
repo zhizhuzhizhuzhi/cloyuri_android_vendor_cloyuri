@@ -1,7 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Baseline SGP.22 capabilities shared by Cloyuri phones. -->
+    <string-array name="config_telephonyEuiccDeviceCapabilities" translatable="false">
+        <item>gsm,8</item>
+        <item>utran,9</item>
+        <item>eutran,15</item>
+    </string-array>
     <bool name="config_useRoundIcon">true</bool>
     <string name="config_icon_mask" translatable="false">M50,0 A50,50 0 1,1 50,100 A50,50 0 1,1 50,0 Z</string>
     <string name="config_recentsComponentName" translatable="false">org.cloyuri.launcher/com.android.quickstep.RecentsActivity</string>
     <string name="config_clockFontFamily" translatable="false">google-sans-clock</string>
+    <bool name="config_cloyuriThreeFingerScreenshotSupported">true</bool>
+    <bool name="config_cloyuriGlobalBlurPreferenceEnabled">true</bool>
+    <integer name="config_cloyuriOverviewTaskPoolInitialSize">20</integer>
+    <bool name="config_cloyuriSkipScreenshotOnHomeGesture">true</bool>
+    <bool name="config_cloyuriSmoothHomeGestureDrag">true</bool>
+    <!-- Shared software controls and power-connection behavior. -->
+    <bool name="config_enableMultiUserUI">true</bool>
+    <integer name="config_multiuserMaximumUsers">4</integer>
+    <bool name="config_supportsMicToggle">true</bool>
+    <bool name="config_unplugTurnsOnScreen">true</bool>
+    <string-array name="config_defaultPinnerServiceFiles" translatable="false">
+        <item>/system/framework/framework.jar</item>
+        <item>/system/framework/services.jar</item>
+        <item>/system/bin/surfaceflinger</item>
+    </string-array>
 </resources>

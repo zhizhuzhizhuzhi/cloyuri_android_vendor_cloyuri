@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Security Center</string>
+    <string name="app_name">Permission Center</string>
     <string name="sec_status_protected">Device protected</string>
     <string name="sec_section_privacy">Privacy controls</string>
     <string name="sec_section_system">System tools</string>

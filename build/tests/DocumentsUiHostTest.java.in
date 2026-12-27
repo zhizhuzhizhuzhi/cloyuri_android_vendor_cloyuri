@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+// Android plumbing for a host-only test. Test the methods from the checkout verbatim.
+public class DocumentsUiHostTest {
+    @interface ViewType {}
+    static final int VIEW_TYPE_REGULAR = 1, VIEW_TYPE_PREVIEW = 2, VIEW_TYPE_NONE = 0;
+    static final String APK = "application/vnd.android.package-archive", TAG = "test";
+    static final boolean DEBUG = false;
+    static final class Intent {
+        static final String ACTION_VIEW = "view";
+        static final int FLAG_GRANT_READ_URI_PERMISSION = 1, FLAG_GRANT_WRITE_URI_PERMISSION = 2,
+                FLAG_ACTIVITY_SINGLE_TOP = 4, FLAG_ACTIVITY_NEW_DOCUMENT = 8,
+                FLAG_ACTIVITY_MULTIPLE_TASK = 16, FLAG_ACTIVITY_NEW_TASK = 32;
+        String action, data, type;
+        int flags;
+        Intent(String action) { this.action = action; }
+        String getAction() { return action; }
+        Object getClipData() { return null; }
+        void setData(String data) { this.data = data; }
+        void setDataAndType(String data, String type) { this.data = data; this.type = type; }
+        void setFlags(int flags) { this.flags = flags; }
+    }
+    static class DocumentsContract { static String ACTION_MANAGE_DOCUMENT = "manage"; }
+    static class Providers { static String AUTHORITY_DOWNLOADS = "downloads"; }
+    static class TextUtils {
+        static boolean isEmpty(String s) { return s == null || s.isEmpty(); }
+        static boolean isDigitsOnly(String s) { return s.matches("[0-9]*"); }
+    }
+    static class MimeTypes { static boolean isApkType(String type) { return APK.equals(type); } }
+    static class Log {
+        static void w(String tag, String msg) {}
+        static void d(String tag, String msg) {}
+    }
+    static class ActivityNotFoundException extends RuntimeException {}
+    static class Activity {
+        Intent intent = new Intent("main");
+        Intent last;
+        boolean missingHandler;
+        Intent getIntent() { return intent; }
+        Object getSupportFragmentManager() { return null; }
+        void startActivityAsUser(Activity a, Intent intent) {
+            if (missingHandler) throw new ActivityNotFoundException();
+            last = intent;
+        }
+    }
+    static class Dialogs {
+        boolean notified;
+        void showViewInArchivesUnsupported() { notified = true; }
+        void showNoApplicationFoundToast() { notified = true; }
+        void showNoApplicationFoundDialog(Object manager, DocumentInfo doc) { notified = true; }
+    }
+    final Activity mActivity = new Activity();
+    final Dialogs mDialogs = new Dialogs();
+    final java.util.List<String> stack = new java.util.ArrayList<>();
+    final DocumentsUiHostTest mState = this;
+    boolean desktop;
+    class DocumentInfo {
+        String documentId, authority = Providers.AUTHORITY_DOWNLOADS, mimeType = APK;
+        Activity userId = mActivity;
+        boolean partial, archive;
+        boolean isPartial() { return partial; }
+        boolean isInArchive() { return archive; }
+        boolean isDirectory() { return false; }
+        boolean isContainer() { return false; }
+        boolean isWriteSupported() { return true; }
+        String getDocumentUri() { return "content://" + authority + "/document/" + documentId; }
+    }
+    boolean isDesktopFileHandlingFlagEnabled() { return desktop; }
+    boolean isZipNgFlagEnabled() { return false; }
+    boolean previewDocument(DocumentInfo d, boolean picker) { return false; }
+    void openContainerDocument(DocumentInfo d) { throw new AssertionError(); }
+    // INSERT CHECKOUT METHODS
+
+    private int count;
+    private void check(boolean value) {
+        if (!value) throw new AssertionError("DocumentsUI check failed at " + count);
+        count++;
+    }
+
+    private void run() {
+        for (String root : new String[]{"downloads", "recents"}) {
+            stack.clear();
+            stack.add(root);
+            for (String id : new String[]{"msf:511", "raw:/storage/emulated/0/Download/a.apk"}) {
+                DocumentInfo local = new DocumentInfo();
+                local.documentId = id;
+                for (int type : new int[]{VIEW_TYPE_PREVIEW, VIEW_TYPE_REGULAR}) {
+                    for (int repeat = 0; repeat < 2; repeat++) {
+                        desktop = repeat == 1;
+                        mActivity.last = null;
+                        onDocumentOpened(local, type, VIEW_TYPE_REGULAR, false);
+                        Intent actual = mActivity.last;
+                        check(actual != null && Intent.ACTION_VIEW.equals(actual.action));
+                        check(local.getDocumentUri().equals(actual.data) && APK.equals(actual.type));
+                        check((actual.flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+                        check((actual.flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0);
+                    }
+                }
+                local.partial = true;
+                onDocumentOpened(local, VIEW_TYPE_REGULAR, VIEW_TYPE_NONE, false);
+                check(DocumentsContract.ACTION_MANAGE_DOCUMENT.equals(mActivity.last.action));
+            }
+        }
+        DocumentInfo row = new DocumentInfo();
+        row.documentId = "729";
+        onDocumentOpened(row, VIEW_TYPE_PREVIEW, VIEW_TYPE_NONE, false);
+        check(DocumentsContract.ACTION_MANAGE_DOCUMENT.equals(mActivity.last.action));
+        row.authority = "storage";
+        onDocumentOpened(row, VIEW_TYPE_PREVIEW, VIEW_TYPE_NONE, false);
+        check(Intent.ACTION_VIEW.equals(mActivity.last.action));
+        row.mimeType = "text/plain";
+        onDocumentOpened(row, VIEW_TYPE_REGULAR, VIEW_TYPE_NONE, false);
+        check((mActivity.last.flags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0);
+        row.mimeType = APK;
+        mActivity.missingHandler = true;
+        onDocumentOpened(row, VIEW_TYPE_REGULAR, VIEW_TYPE_NONE, false);
+        check(mDialogs.notified);
+        System.out.println("DocumentsUI host checks passed " + count);
+    }
+
+    public static void main(String[] args) {
+        new DocumentsUiHostTest().run();
+    }
+}

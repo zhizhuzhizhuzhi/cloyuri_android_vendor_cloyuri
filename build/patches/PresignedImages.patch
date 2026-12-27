@@ -1,0 +1,405 @@
+diff --git a/core/Makefile b/core/Makefile
+index da5eb8d..0dfce15 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -1057,18 +1057,38 @@ endif
+
+ # -----------------------------------------------------------------
++# A full prebuilt may carry a factory AVB signature. Opt in with a
++# board-provided SHA-256 digest, never just because the input file exists.
++define copy-presigned-boot-image
++	$(AVBTOOL) verify_image --image $(1)
++	printf '%s  %s\n' '$(2)' '$(1)' | sha256sum -c -
++	cp $(1) $@
++endef
++
++# Put pinned images in IMAGES so add_img_to_target_files does not rewrite
++# their footers. Normal prebuilt images still follow the AVB signing path.
++define stage-prebuilt-boot-image
++	$(hide) mkdir -p $(zip_root)/$(if $(strip $(2)),IMAGES,PREBUILT_IMAGES)
++	$(hide) cp $(1) $(zip_root)/$(if $(strip $(2)),IMAGES,PREBUILT_IMAGES)/
++endef
++
+ # dtbo image
+ ifdef BOARD_PREBUILT_DTBOIMAGE
+ INSTALLED_DTBOIMAGE_TARGET := $(PRODUCT_OUT)/dtbo.img
+
+ ifeq ($(BOARD_AVB_ENABLE),true)
++ifneq ($(strip $(BOARD_PREBUILT_DTBOIMAGE_SHA256)),)
++$(INSTALLED_DTBOIMAGE_TARGET): $(BOARD_PREBUILT_DTBOIMAGE) $(AVBTOOL)
++	$(call copy-presigned-boot-image,$(BOARD_PREBUILT_DTBOIMAGE),$(BOARD_PREBUILT_DTBOIMAGE_SHA256))
++else
+ $(INSTALLED_DTBOIMAGE_TARGET): $(BOARD_PREBUILT_DTBOIMAGE) $(AVBTOOL) $(BOARD_AVB_DTBO_KEY_PATH)
+-	cp $(BOARD_PREBUILT_DTBOIMAGE) $@
+-	chmod +w $@
+-	$(AVBTOOL) add_hash_footer \
+-	    --image $@ \
+-	    $(call get-partition-size-argument,$(BOARD_DTBOIMG_PARTITION_SIZE)) \
+-	    $(if $(RELEASE_DTBO_DETERMINISTIC_AVB_SALT), --salt $$(sha256sum $(BUILD_NUMBER_FILE) $(BUILD_DATETIME_FILE) | cut -d " " -f 1 | tr -d '\n') ) \
+-	    --partition_name dtbo $(INTERNAL_AVB_DTBO_SIGNING_ARGS) \
+-	    $(BOARD_AVB_DTBO_ADD_HASH_FOOTER_ARGS)
++	cp $(BOARD_PREBUILT_DTBOIMAGE) $@
++	chmod +w $@
++	$(AVBTOOL) add_hash_footer \
++	    --image $@ \
++	    $(call get-partition-size-argument,$(BOARD_DTBOIMG_PARTITION_SIZE)) \
++	    $(if $(RELEASE_DTBO_DETERMINISTIC_AVB_SALT), --salt $$(sha256sum $(BUILD_NUMBER_FILE) $(BUILD_DATETIME_FILE) | cut -d " " -f 1 | tr -d '\n') ) \
++	    --partition_name dtbo $(INTERNAL_AVB_DTBO_SIGNING_ARGS) \
++	    $(BOARD_AVB_DTBO_ADD_HASH_FOOTER_ARGS)
++endif # BOARD_PREBUILT_DTBOIMAGE_SHA256
+
+ $(call declare-1p-container,$(INSTALLED_DTBOIMAGE_TARGET),)
+@@ -1435,15 +1455,20 @@ INSTALLED_BOOTIMAGE_TARGET := $(PRODUCT_OUT)/boot.img
+
+ ifeq ($(BOARD_AVB_ENABLE),true)
++ifneq ($(strip $(BOARD_PREBUILT_BOOTIMAGE_SHA256)),)
++$(INSTALLED_BOOTIMAGE_TARGET): $(INTERNAL_PREBUILT_BOOTIMAGE) $(AVBTOOL)
++	$(call copy-presigned-boot-image,$(INTERNAL_PREBUILT_BOOTIMAGE),$(BOARD_PREBUILT_BOOTIMAGE_SHA256))
++else
+ $(INSTALLED_BOOTIMAGE_TARGET): PRIVATE_WORKING_DIR := $(call intermediates-dir-for,PACKAGING,prebuilt_bootimg)
+ $(INSTALLED_BOOTIMAGE_TARGET): $(INTERNAL_PREBUILT_BOOTIMAGE) $(AVBTOOL) $(BOARD_AVB_BOOT_KEY_PATH) $(UNPACK_BOOTIMG)
+-	cp $(INTERNAL_PREBUILT_BOOTIMAGE) $@
+-	$(UNPACK_BOOTIMG) --boot_img $(INTERNAL_PREBUILT_BOOTIMAGE) --out $(PRIVATE_WORKING_DIR)
+-	chmod +w $@
+-	$(AVBTOOL) add_hash_footer \
+-	    --image $@ \
+-	    --salt `sha256sum $(PRIVATE_WORKING_DIR)/kernel | cut -d " " -f 1` \
+-	    $(call get-partition-size-argument,$(BOARD_BOOTIMAGE_PARTITION_SIZE)) \
+-	    --partition_name boot $(INTERNAL_AVB_BOOT_SIGNING_ARGS) \
+-	    $(BOARD_AVB_BOOT_ADD_HASH_FOOTER_ARGS)
++	cp $(INTERNAL_PREBUILT_BOOTIMAGE) $@
++	$(UNPACK_BOOTIMG) --boot_img $(INTERNAL_PREBUILT_BOOTIMAGE) --out $(PRIVATE_WORKING_DIR)
++	chmod +w $@
++	$(AVBTOOL) add_hash_footer \
++	    --image $@ \
++	    --salt `sha256sum $(PRIVATE_WORKING_DIR)/kernel | cut -d " " -f 1` \
++	    $(call get-partition-size-argument,$(BOARD_BOOTIMAGE_PARTITION_SIZE)) \
++	    --partition_name boot $(INTERNAL_AVB_BOOT_SIGNING_ARGS) \
++	    $(BOARD_AVB_BOOT_ADD_HASH_FOOTER_ARGS)
++endif # BOARD_PREBUILT_BOOTIMAGE_SHA256
+
+
+@@ -1847,12 +1872,17 @@ INSTALLED_VENDOR_BOOTIMAGE_TARGET := $(PRODUCT_OUT)/vendor_boot.img
+
+ ifeq ($(BOARD_AVB_ENABLE),true)
++ifneq ($(strip $(BOARD_PREBUILT_VENDOR_BOOTIMAGE_SHA256)),)
++$(INSTALLED_VENDOR_BOOTIMAGE_TARGET): $(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE) $(AVBTOOL)
++	$(call copy-presigned-boot-image,$(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE),$(BOARD_PREBUILT_VENDOR_BOOTIMAGE_SHA256))
++else
+ $(INSTALLED_VENDOR_BOOTIMAGE_TARGET): $(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE) $(AVBTOOL) $(BOARD_AVB_VENDOR_BOOT_KEY_PATH)
+-	cp $(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE) $@
+-	chmod +w $@
+-	$(AVBTOOL) add_hash_footer \
+-	    --image $@ \
+-	    $(call get-partition-size-argument,$(BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE)) \
+-	    --partition_name vendor_boot $(INTERNAL_AVB_VENDOR_BOOT_SIGNING_ARGS) \
+-	    $(BOARD_AVB_VENDOR_BOOT_ADD_HASH_FOOTER_ARGS)
++	cp $(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE) $@
++	chmod +w $@
++	$(AVBTOOL) add_hash_footer \
++	    --image $@ \
++	    $(call get-partition-size-argument,$(BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE)) \
++	    --partition_name vendor_boot $(INTERNAL_AVB_VENDOR_BOOT_SIGNING_ARGS) \
++	    $(BOARD_AVB_VENDOR_BOOT_ADD_HASH_FOOTER_ARGS)
++endif # BOARD_PREBUILT_VENDOR_BOOTIMAGE_SHA256
+ else
+ $(INSTALLED_VENDOR_BOOTIMAGE_TARGET): $(INTERNAL_PREBUILT_VENDOR_BOOTIMAGE)
+@@ -7083,18 +7113,16 @@ ifdef BOARD_PREBUILT_SYSTEM_EXTIMAGE
+ endif
+ ifdef BOARD_PREBUILT_INIT_BOOT_IMAGE
+-	$(hide) mkdir -p $(zip_root)/PREBUILT_IMAGES
+-	$(hide) cp $(INSTALLED_INIT_BOOT_IMAGE_TARGET) $(zip_root)/PREBUILT_IMAGES/
++	$(call stage-prebuilt-boot-image,$(INSTALLED_INIT_BOOT_IMAGE_TARGET),$(BOARD_PREBUILT_INIT_BOOT_IMAGE_SHA256))
+ endif
+
+ ifndef BOARD_PREBUILT_BOOTIMAGE
+ ifneq (,$(strip $(INTERNAL_PREBUILT_BOOTIMAGE) $(filter true,$(BOARD_COPY_BOOT_IMAGE_TO_TARGET_FILES))))
+ ifdef INSTALLED_BOOTIMAGE_TARGET
+-	$(hide) mkdir -p $(zip_root)/IMAGES
+-	$(hide) cp $(INSTALLED_BOOTIMAGE_TARGET) $(zip_root)/IMAGES/
++	$(hide) mkdir -p $(zip_root)/IMAGES
++	$(hide) cp $(INSTALLED_BOOTIMAGE_TARGET) $(zip_root)/IMAGES/
+ endif # INSTALLED_BOOTIMAGE_TARGET
+ endif # INTERNAL_PREBUILT_BOOTIMAGE != "" || BOARD_COPY_BOOT_IMAGE_TO_TARGET_FILES == true
+ else # BOARD_PREBUILT_BOOTIMAGE is defined
+-	$(hide) mkdir -p $(zip_root)/PREBUILT_IMAGES
+-	$(hide) cp $(INSTALLED_BOOTIMAGE_TARGET) $(zip_root)/PREBUILT_IMAGES/
++	$(call stage-prebuilt-boot-image,$(INSTALLED_BOOTIMAGE_TARGET),$(BOARD_PREBUILT_BOOTIMAGE_SHA256))
+ endif # BOARD_PREBUILT_BOOTIMAGE
+ ifdef BOARD_PREBUILT_ODMIMAGE
+@@ -7115,6 +7143,5 @@ ifdef BOARD_PREBUILT_SYSTEM_DLKMIMAGE
+ endif
+ ifdef BOARD_PREBUILT_DTBOIMAGE
+-	$(hide) mkdir -p $(zip_root)/PREBUILT_IMAGES
+-	$(hide) cp $(INSTALLED_DTBOIMAGE_TARGET) $(zip_root)/PREBUILT_IMAGES/
++	$(call stage-prebuilt-boot-image,$(INSTALLED_DTBOIMAGE_TARGET),$(BOARD_PREBUILT_DTBOIMAGE_SHA256))
+ endif # BOARD_PREBUILT_DTBOIMAGE
+ ifdef BOARD_KERNEL_PATH_16K
+diff --git a/tools/releasetools/sign_target_files_apks.py b/tools/releasetools/sign_target_files_apks.py
+index 2429021..db3d4e9 100755
+--- a/tools/releasetools/sign_target_files_apks.py
++++ b/tools/releasetools/sign_target_files_apks.py
+@@ -169,6 +169,11 @@ Usage:  sign_target_files_apks [flags] input_target_files output_target_files
+       represent the modulus. If it uses an EC key, this is the size of a
+       DER-encoded ECDSA signature.
+
++  --presigned_image <partition>=<sha256>
++      Preserve a complete, externally signed boot or hardware image from
++      IMAGES/ when its SHA-256 matches the trusted digest supplied here.
++      Repeat per partition. Incompatible with rebuilding or re-keying it.
++
+   --apk_logging_on_success
+       Whether to log output of APK signing on success. Default behavior skips
+       logging output when signing an APK succeeds.
+@@ -181,6 +186,7 @@ import copy
+ import errno
+ import fnmatch
+ import gzip
++import hashlib
+ import io
+ import itertools
+ import logging
+@@ -236,6 +242,7 @@ OPTIONS.override_apk_keys = None
+ OPTIONS.override_apex_keys = None
+ OPTIONS.input_tmp = None
+ OPTIONS.threads = 1
++OPTIONS.presigned_images = {}
+ OPTIONS.apk_logging_on_success = False
+
+
+@@ -648,6 +655,55 @@ def GetOtaSigningArgs():
+     args.extend(["--private_key_suffix", OPTIONS.private_key_suffix])
+   return args
+
++def AddPresignedImage(pins, option):
++  """Accept only unambiguous, external pins for hardware images."""
++  part, _, digest = option.partition("=")
++  if part not in ("boot", "init_boot", "vendor_boot", "dtbo", "vendor", "odm",
++                  "vendor_dlkm", "odm_dlkm", "system_dlkm"):
++    raise ValueError("Unsupported presigned image: " + part)
++  if part in pins or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
++    raise ValueError("Duplicate image or invalid SHA-256 for " + part)
++  pins[part] = digest.lower()
++
++
++def StagePresignedImages(archive, output_dir, misc_info, pins):
++  """Validate factory inputs before allowing --add_missing to reuse them."""
++  if not pins:
++    return
++  if misc_info.get("avb_enable") != "true":
++    raise ValueError("Presigned images require AVB")
++  names = archive.namelist()
++  images = os.path.join(output_dir, "IMAGES")
++  os.makedirs(images, exist_ok=True)
++  for part, expected in pins.items():
++    if (misc_info.get("building_{}_image".format(part)) == "true" or
++        misc_info.get("avb_{}_key_path".format(part)) or
++        part in OPTIONS.vendor_partitions or part in OPTIONS.avb_keys):
++      raise ValueError("Cannot preserve and rebuild or re-key " + part)
++    filename = part + ".img"
++    name = "IMAGES/" + filename
++    if (names.count(name) != 1 or "PREBUILT_IMAGES/" + filename in names or
++        "BOOTABLE_IMAGES/" + filename in names):
++      raise ValueError("Missing or ambiguous presigned image: " + name)
++    entry = archive.getinfo(name)
++    mode = stat.S_IFMT(entry.external_attr >> 16)
++    if not entry.file_size or mode not in (0, stat.S_IFREG):
++      raise ValueError("Expected a nonempty regular file: " + name)
++    dest = os.path.join(images, filename)
++    digest = hashlib.sha256()
++    with archive.open(entry) as src, open(dest, "xb") as dst:
++      try:
++        for chunk in iter(lambda: src.read(4 * 1024 * 1024), b""):
++          digest.update(chunk)
++          dst.write(chunk)
++        if digest.hexdigest() != expected:
++          raise ValueError("SHA-256 mismatch for " + name)
++      except Exception:
++        os.remove(dest)
++        raise
++    logger.info("Preserved %s with verified SHA-256 %s", name, expected)
++
++
+ def RegenerateKernelPartitions(input_tf_zip: zipfile.ZipFile, output_tf_dir: str, misc_info):
+   """Re-generate boot and dtbo partitions using new signing configuration"""
+   # We need the 16KB images, and boot.img/dtbo.img in PREBUILT_IMAGES dir
+@@ -662,14 +718,19 @@ def RegenerateKernelPartitions(input_tf_zip: zipfile.ZipFile, output_tf_dir: str
+   unzip_dir = OPTIONS.input_tmp
+   os.makedirs(os.path.join(unzip_dir, "IMAGES"), exist_ok=True)
+
+-  boot_image = common.GetBootableImage(
+-      "IMAGES/boot.img", "boot.img", unzip_dir, "BOOT", misc_info)
+-  if boot_image:
+-    boot_image.WriteToDir(output_tf_dir)
+-    # Need to write to unzip_dir as well because RegenerateBootOTA uses it
+-    boot_image.WriteToDir(unzip_dir)
++  if "boot" in OPTIONS.presigned_images:
++    shutil.copyfile(os.path.join(output_tf_dir, "IMAGES", "boot.img"),
++                    os.path.join(unzip_dir, "IMAGES", "boot.img"))
++  else:
++    boot_image = common.GetBootableImage(
++        "IMAGES/boot.img", "boot.img", unzip_dir, "BOOT", misc_info)
++    if boot_image:
++      boot_image.WriteToDir(output_tf_dir)
++      # Need to write to unzip_dir as well because RegenerateBootOTA uses it
++      boot_image.WriteToDir(unzip_dir)
+   if misc_info.get("has_dtbo") == "true":
+-    add_img_to_target_files.AddDtbo(output_tf_dir)
++    if "dtbo" not in OPTIONS.presigned_images:
++      add_img_to_target_files.AddDtbo(output_tf_dir)
+     # Need to write to unzip_dir as well because RegenerateBootOTA uses it
+     shutil.copy(os.path.join(output_tf_dir, "IMAGES", "dtbo.img"),
+                 os.path.join(unzip_dir, "IMAGES", "dtbo.img"))
+@@ -1088,6 +1149,8 @@ def ProcessTargetFiles(input_tf_zip: zipfile.ZipFile, output_tf_dir: str, misc_i
+   if misc_info.get('avb_enable') == 'true':
+     RewriteAvbProps(misc_info)
+
++  StagePresignedImages(input_tf_zip, output_tf_dir, misc_info,
++                       OPTIONS.presigned_images)
+   RegenerateKernelPartitions(input_tf_zip, output_tf_dir, misc_info)
+   threadLocal = threading.local()
+   if OPTIONS.threads is not None and OPTIONS.threads > 1:
+@@ -1932,6 +1995,8 @@ def main(argv):
+       print(f"{o} is deprecated and does nothing")
+     elif o == "--avb_desktop_trusty_algorithm":
+       OPTIONS.avb_algorithms['desktop_trusty'] = a
++    elif o == "--presigned_image":
++      AddPresignedImage(OPTIONS.presigned_images, a)
+     elif o == "--threads":
+       OPTIONS.threads = int(a)
+       if OPTIONS.threads <= 0:
+@@ -2002,6 +2067,7 @@ def main(argv):
+           "allow_gsi_debug_sepolicy",
+           "override_apk_keys=",
+           "override_apex_keys=",
++          "presigned_image=",
+           "threads=",
+           "apk_logging_on_success",
+           "avb_vendor_trusty_vm_key=",
+diff --git a/tools/releasetools/test_presigned_images.py b/tools/releasetools/test_presigned_images.py
+new file mode 100644
+index 0000000..6ab8965
+--- /dev/null
++++ b/tools/releasetools/test_presigned_images.py
+@@ -0,0 +1,121 @@
++# SPDX-License-Identifier: Apache-2.0
++import hashlib
++import io
++import os
++import tempfile
++import unittest
++import warnings
++import zipfile
++from unittest import mock
++
++import sign_target_files_apks as signer
++from sign_target_files_apks import AddPresignedImage, StagePresignedImages
++
++
++class PresignedImageTest(unittest.TestCase):
++
++  def setUp(self):
++    directory = tempfile.TemporaryDirectory()
++    self.addCleanup(directory.cleanup)
++    self.root = directory.name
++    self.archive = zipfile.ZipFile(io.BytesIO(), "w")
++    self.addCleanup(self.archive.close)
++    self.payload = b"signed image"
++    self.digest = hashlib.sha256(self.payload).hexdigest()
++    self.name = "IMAGES/vendor_boot.img"
++    self.path = os.path.join(self.root, self.name)
++    self.pins = {"vendor_boot": self.digest}
++    self.misc = {"avb_enable": "true"}
++
++  def stage(self):
++    StagePresignedImages(self.archive, self.root, self.misc, self.pins)
++
++  def test_explicit_pin(self):
++    pins = {}
++    AddPresignedImage(pins, "vendor_boot=" + self.digest.upper())
++    self.assertEqual(pins, self.pins)
++    self.archive.writestr(self.name, self.payload)
++    self.stage()
++    with open(self.path, "rb") as image:
++      self.assertEqual(image.read(), self.payload)
++
++  def test_default_ignores_images(self):
++    self.archive.writestr(self.name, self.payload)
++    self.pins.clear()
++    self.stage()
++    self.assertFalse(os.path.exists(self.path))
++
++  def test_reject_unsafe_options(self):
++    for option in ("vendor_boot=" + self.digest, "boot=xyz", "init_boot",
++                   "../boot=" + self.digest, "system=" + self.digest,
++                   "vbmeta=" + self.digest, "product=" + self.digest):
++      with self.subTest(option=option), self.assertRaises(ValueError):
++        AddPresignedImage(self.pins, option)
++
++  def test_reject_wrong_digest(self):
++    self.archive.writestr(self.name, self.payload + b"changed")
++    with self.assertRaisesRegex(ValueError, "SHA-256"):
++      self.stage()
++    self.assertFalse(os.path.exists(self.path))
++
++  def test_reject_missing_and_duplicate(self):
++    with self.assertRaises(ValueError):
++      self.stage()
++    self.archive.writestr(self.name, self.payload)
++    with warnings.catch_warnings():
++      warnings.simplefilter("ignore", UserWarning)
++      self.archive.writestr(self.name, self.payload)
++    with self.assertRaises(ValueError):
++      self.stage()
++
++  def test_reject_competing_inputs(self):
++    self.archive.writestr(self.name, self.payload)
++    for field in ("building_vendor_boot_image", "avb_vendor_boot_key_path"):
++      self.misc[field] = "true"
++      with self.assertRaises(ValueError):
++        self.stage()
++      del self.misc[field]
++    self.archive.writestr("PREBUILT_IMAGES/vendor_boot.img", self.payload)
++    with self.assertRaises(ValueError):
++      self.stage()
++
++  def test_reject_symlink(self):
++    link = zipfile.ZipInfo(self.name)
++    link.external_attr = 0o120777 << 16
++    self.archive.writestr(link, self.payload)
++    with self.assertRaises(ValueError):
++      self.stage()
++
++  def test_require_avb(self):
++    self.archive.writestr(self.name, self.payload)
++    self.misc.clear()
++    with self.assertRaises(ValueError):
++      self.stage()
++
++  def test_reject_empty_input(self):
++    self.archive.writestr(self.name, b"")
++    self.pins["vendor_boot"] = hashlib.sha256(b"").hexdigest()
++    with self.assertRaises(ValueError):
++      self.stage()
++
++  def test_preserve_kernel_ota_inputs(self):
++    self.misc["has_dtbo"] = "true"
++    self.pins = {"boot": self.digest, "dtbo": self.digest}
++    for part in self.pins:
++      self.archive.writestr("IMAGES/{}.img".format(part), self.payload)
++    self.stage()
++    with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
++        signer.OPTIONS, input_tmp=tmp, presigned_images=self.pins), \
++        mock.patch.object(signer.common, "UnzipToDir"), \
++        mock.patch.object(signer.common, "GetBootableImage") as boot, \
++        mock.patch.object(signer.add_img_to_target_files, "AddDtbo") as dtbo:
++      signer.RegenerateKernelPartitions(self.archive, self.root, self.misc)
++      boot.assert_not_called()
++      dtbo.assert_not_called()
++      for part in self.pins:
++        with open(os.path.join(tmp, "IMAGES", part + ".img"), "rb") as f:
++          self.assertEqual(f.read(), self.payload)
++
++
++if __name__ == "__main__":
++  unittest.main()

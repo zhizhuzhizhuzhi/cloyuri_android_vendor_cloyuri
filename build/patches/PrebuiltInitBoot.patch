@@ -1,0 +1,38 @@
+diff --git a/core/Makefile b/core/Makefile
+index fe868f53d..f7a8bd339 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -1664,6 +1664,13 @@ INTERNAL_PREBUILT_INIT_BOOT_IMAGE := $(BOARD_PREBUILT_INIT_BOOT_IMAGE)
+ INSTALLED_INIT_BOOT_IMAGE_TARGET := $(PRODUCT_OUT)/init_boot.img
+
+ ifeq ($(BOARD_AVB_ENABLE),true)
++ifneq ($(strip $(BOARD_PREBUILT_INIT_BOOT_IMAGE_SHA256)),)
++# Preserve an explicitly pinned OEM signature on an already signed prebuilt.
++$(INSTALLED_INIT_BOOT_IMAGE_TARGET): $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE) $(AVBTOOL)
++	$(AVBTOOL) verify_image --image $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE)
++	printf '%s  %s\n' '$(BOARD_PREBUILT_INIT_BOOT_IMAGE_SHA256)' '$(INTERNAL_PREBUILT_INIT_BOOT_IMAGE)' | sha256sum -c -
++	cp $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE) $@
++else
+ $(INSTALLED_INIT_BOOT_IMAGE_TARGET): $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE) $(AVBTOOL) $(BOARD_AVB_INIT_BOOT_KEY_PATH)
+ 	cp $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE) $@
+ 	chmod +w $@
+@@ -1672,6 +1679,7 @@ $(INSTALLED_INIT_BOOT_IMAGE_TARGET): $(INTERNAL_PREBUILT_INIT_BOOT_IMAGE) $(AVBT
+ 	    $(call get-partition-size-argument,$(BOARD_INIT_BOOT_IMAGE_PARTITION_SIZE)) \
+ 	    --partition_name init_boot $(INTERNAL_AVB_INIT_BOOT_SIGNING_ARGS) \
+ 	    $(BOARD_AVB_INIT_BOOT_ADD_HASH_FOOTER_ARGS)
++endif # BOARD_PREBUILT_INIT_BOOT_IMAGE_SHA256
+
+ $(call declare-1p-container,$(INSTALLED_INIT_BOOT_IMAGE_TARGET),)
+ $(call declare-container-license-deps,$(INSTALLED_INIT_BOOT_IMAGE_TARGET),$(INTERNAL_PREBUILT_INIT_BOOT_IMAGE),$(PRODUCT_OUT)/:/)
+@@ -7216,7 +7224,10 @@ ifdef BOARD_SYSTEM_DLKMIMAGE_EROFS_COMPRESS_HINTS
+ 	$(hide) cp $(BOARD_SYSTEM_DLKMIMAGE_EROFS_COMPRESS_HINTS) $(zip_root)/META/system_dlkm_erofs_compress_hints.txt
+ endif
+ ifneq ($(INSTALLED_VENDOR_BOOTIMAGE_TARGET),)
+-	$(call fs_config,$(zip_root)/VENDOR_BOOT/RAMDISK,) > $(zip_root)/META/vendor_boot_filesystem_config.txt
++# A prebuilt vendor_boot can have no staged ramdisk. Never run find from the source tree.
++	$(hide) if [ -d "$(zip_root)/VENDOR_BOOT/RAMDISK" ]; then \
++	    $(call fs_config,$(zip_root)/VENDOR_BOOT/RAMDISK,); \
++	fi > $(zip_root)/META/vendor_boot_filesystem_config.txt
+ endif
+ ifneq ($(INSTALLED_RECOVERYIMAGE_TARGET),)
+ 	$(hide) $(call fs_config,$(zip_root)/RECOVERY/RAMDISK,) > $(zip_root)/META/recovery_filesystem_config.txt

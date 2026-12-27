@@ -1,0 +1,106 @@
+diff --git a/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt b/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
+index 1692e49..3181afc 100644
+--- a/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
++++ b/iconloaderlib/src/com/android/launcher3/icons/BaseIconFactory.kt
+@@ -270,14 +270,97 @@ constructor(
+         return InsetDrawable(this, scaleX, scaleY, scaleX, scaleY)
+     }
+
++    /** Override only for launchers that clip the final bitmap to a rectangular mask. */
++    protected open fun fillLegacyIconBounds(): Boolean = false
++
++    /**
++     * Fill the mask with the app's own flat background, when all four sides agree.
++     * Sample just inside the opaque contour so circular PNGs and padded squares
++     * produce the same result. Leave gradients, artwork and hollow marks intact.
++     */
++    private fun legacyLayers(icon: Drawable, background: Int): AdaptiveIconDrawable {
++        val fill = fillLegacyIconBounds()
++        val full = 1f / (1f + 2f * AdaptiveIconDrawable.getExtraInsetFraction())
++        val bitmap = (icon as? BitmapDrawable)?.bitmap
++        val fit =
++            if (fill && bitmap != null && !bitmap.isRecycled &&
++                bitmap.config != Bitmap.Config.HARDWARE &&
++                bitmap.width == bitmap.height && bitmap.width >= 32
++            ) flatIconFit(bitmap)
++            else null
++        val scale = if (fill) full * (fit?.second ?: 1f) else LEGACY_ICON_SCALE
++        return AdaptiveIconDrawable(
++            ColorDrawable(fit?.first ?: background),
++            icon.wrapIntoSquareDrawable(scale),
++        )
++    }
++
++    private fun flatIconFit(source: Bitmap): Pair<Int, Float>? {
++        val side = 64
++        val sample = Bitmap.createScaledBitmap(source, side, side, true)
++        val pixels = IntArray(side * side)
++        sample.getPixels(pixels, 0, side, 0, 0, side, side)
++        if (sample !== source) sample.recycle()
++        // A flat tile must have a solid centre. Never fill a logo's transparent holes.
++        for (y in 18..45) for (x in 18..45) {
++            if (Color.alpha(pixels[y * side + x]) < 240) return null
++        }
++        val edges = IntArray(64)
++        fun edge(start: Int, step: Int): Int {
++            for (offset in 0..10) {
++                val index = start + offset * step
++                if (Color.alpha(pixels[index]) >= 245) return pixels[index + step]
++            }
++            return 0
++        }
++        for (i in 0..15) {
++            val t = 17 + i * 2
++            edges[i] = edge(t, side)
++            edges[i + 16] = edge(63 * side + t, -side)
++            edges[i + 32] = edge(t * side, 1)
++            edges[i + 48] = edge(t * side + 63, -1)
++        }
++        fun distance(a: Int, b: Int): Int =
++            maxOf(
++                kotlin.math.abs(Color.red(a) - Color.red(b)),
++                kotlin.math.abs(Color.green(a) - Color.green(b)),
++                kotlin.math.abs(Color.blue(a) - Color.blue(b)),
++            )
++        val base = edges.filter { Color.alpha(it) >= 245 }
++            .maxByOrNull { c -> edges.count { Color.alpha(it) >= 245 && distance(c, it) <= 8 } }
++            ?: return null
++        var total = 0
++        for (i in 0..3) {
++            var count = 0
++            for (j in 0..15) {
++                val c = edges[i * 16 + j]
++                if (Color.alpha(c) >= 245 && distance(base, c) <= 12) count++
++            }
++            if (count < 10) return null
++            total += count
++        }
++        if (total < 52) return null
++        var visible = 0
++        var radius = 0
++        for (y in 0..63) for (x in 0..63) {
++            val pixel = pixels[y * side + x]
++            if (Color.alpha(pixel) >= 210 && distance(base, pixel) > 38) {
++                visible++
++                radius = maxOf(radius, kotlin.math.abs(2*x - 63), kotlin.math.abs(2*y - 63))
++            }
++        }
++        if (visible < 128) return null
++        // Keep the source centred and shrink only oversized artwork. The backdrop
++        // stays full bleed. Never magnify a small glyph or stretch a non-square asset.
++        val scale = (0.73f * side / (radius + 1)).coerceAtMost(1f)
++        return (base or Color.BLACK) to scale
++    }
++
+     /** Wraps the provided icon in an adaptive icon drawable */
+     @JvmOverloads
+     fun wrapToAdaptiveIcon(icon: Drawable, options: IconOptions? = null): AdaptiveIconDrawable =
+         icon as? AdaptiveIconDrawable
+-            ?: AdaptiveIconDrawable(
+-                    ColorDrawable(options?.wrapperBackgroundColor ?: DEFAULT_WRAPPER_BACKGROUND),
+-                    icon.wrapIntoSquareDrawable(LEGACY_ICON_SCALE),
+-                )
++            ?: legacyLayers(icon, options?.wrapperBackgroundColor ?: DEFAULT_WRAPPER_BACKGROUND)
+                 .apply { setBounds(0, 0, 1, 1) }
+
+     private fun drawableToBitmap(

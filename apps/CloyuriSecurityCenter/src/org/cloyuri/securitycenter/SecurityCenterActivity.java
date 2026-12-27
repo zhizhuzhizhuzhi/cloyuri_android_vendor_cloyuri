@@ -5,7 +5,8 @@ import android.content.Intent;
 public class SecurityCenterActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        Intent intent = new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS);
+        Intent intent = new Intent().setClassName("com.android.settings",
+                "com.android.settings.security.CloyuriCenterEntryActivity");
         startActivity(intent);
         finish();
     }

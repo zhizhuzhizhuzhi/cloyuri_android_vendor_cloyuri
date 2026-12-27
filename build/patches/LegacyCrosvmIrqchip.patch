@@ -1,0 +1,147 @@
+diff --git a/android/virtmgr/Android.bp b/android/virtmgr/Android.bp
+index 3b5f4102a9a619f34a345f8e2849eef80aa46515..799359a8cabbe9c5643d2e72d429b7be3521bed6 100644
+--- a/android/virtmgr/Android.bp
++++ b/android/virtmgr/Android.bp
+@@ -24,6 +24,10 @@ rust_defaults {
+         },
+     },
+     prefer_rlib: true,
++    cfgs: select(soong_config_variable("cloyuri_avf", "legacy_irqchip"), {
++        true: ["cloyuri_legacy_crosvm_irqchip"],
++        default: [],
++    }),
+     rustlibs: [
+         "android.frameworks.stats-V2-rust",
+         "android.hardware.virtualization.capabilities.capabilities_service-V1-rust",
+@@ -125,3 +129,111 @@ rust_test {
+     ],
+     test_suites: ["general-tests"],
+ }
++
++// Keep the private Binder RPC dependency in AVF. Boards may supply a matched
++// set of filegroups through one prefix. Absent that prefix all three modules
++// come from source and the build has no dependencies on board filegroups.
++soong_config_module_type {
++    name: "cloyuri_avf_prebuilt_binary",
++    module_type: "cc_prebuilt_binary",
++    config_namespace: "cloyuri_avf",
++    value_variables: ["prebuilt_prefix"],
++    bool_variables: ["prebuilt_4k_only"],
++    properties: [
++        "enabled",
++        "prefer",
++        "srcs",
++        "ignore_max_page_size",
++    ],
++}
++
++cloyuri_avf_prebuilt_binary {
++    name: "crosvm",
++    enabled: false,
++    soong_config_variables: {
++        prebuilt_prefix: {
++            enabled: true,
++            prefer: true,
++            srcs: [":%s_stock_crosvm"],
++        },
++        prebuilt_4k_only: {
++            ignore_max_page_size: true,
++        },
++    },
++    compile_multilib: "64",
++    strip: { none: true },
++    stl: "none",
++    shared_libs: [
++        "libaaudio", "libcap", "liblog", "libc++", "libbinder_ndk",
++        "libnativewindow", "libcutils", "libminijail", "libprocessgroup",
++    ],
++    apex_available: ["com.android.virt"],
++    min_sdk_version: "36",
++}
++
++cloyuri_avf_prebuilt_binary {
++    name: "early_virtmgr",
++    enabled: false,
++    soong_config_variables: {
++        prebuilt_prefix: {
++            enabled: true,
++            prefer: true,
++            srcs: [":%s_stock_early_virtmgr"],
++        },
++        prebuilt_4k_only: {
++            ignore_max_page_size: true,
++        },
++    },
++    compile_multilib: "64",
++    strip: { none: true },
++    stl: "none",
++    shared_libs: ["libbinder_ndk", "libbinder_rpc_unstable", "liblog", "libz", "libcrypto", "libtombstoned_client", "libselinux"],
++    apex_available: ["com.android.virt"],
++    min_sdk_version: "36",
++}
++
++soong_config_module_type {
++    name: "cloyuri_avf_prebuilt_library",
++    module_type: "cc_prebuilt_library_shared",
++    config_namespace: "cloyuri_avf",
++    value_variables: ["prebuilt_prefix"],
++    bool_variables: ["prebuilt_4k_only"],
++    properties: [
++        "enabled",
++        "prefer",
++        "srcs",
++        "ignore_max_page_size",
++        "stubs.symbol_file",
++        "llndk.symbol_file",
++        "llndk.moved_to_apex",
++    ],
++}
++
++cloyuri_avf_prebuilt_library {
++    name: "libavf",
++    enabled: false,
++    soong_config_variables: {
++        prebuilt_prefix: {
++            enabled: true,
++            prefer: true,
++            srcs: [":%s_stock_libavf_so"],
++            // Preserve AVF's APEX and LLNDK exports for vendor clients.
++            llndk: {
++                symbol_file: ":%s_libavf_symbol_map",
++                moved_to_apex: true,
++            },
++            stubs: {
++                symbol_file: ":%s_libavf_symbol_map",
++            },
++        },
++        prebuilt_4k_only: {
++            ignore_max_page_size: true,
++        },
++    },
++    compile_multilib: "64",
++    strip: { none: true },
++    stl: "none",
++    shared_libs: ["libbinder_ndk", "libbinder_rpc_unstable", "liblog", "libc++"],
++    apex_available: ["com.android.virt"],
++    min_sdk_version: "36",
++}
+diff --git a/android/virtmgr/src/crosvm.rs b/android/virtmgr/src/crosvm.rs
+index 85aaeb2083fec09d35c3b634bc706a376f052410..c95e999f9e8142b7f9998028f584c9a4a47280c3 100644
+--- a/android/virtmgr/src/crosvm.rs
++++ b/android/virtmgr/src/crosvm.rs
+@@ -456,8 +456,13 @@ impl CrosvmCommand {
+         ]);
+         self.arg("--no-pmu");
+ 
+-        let allow_vgic_its = !context.config.protectedVm || context.config.allowVgicItsInPvm;
+-        self.arg(format!("--irqchip=kernel[allow-vgic-its={allow_vgic_its}]"));
++        if cfg!(cloyuri_legacy_crosvm_irqchip) {
++            // The matched legacy prebuilt does not accept irqchip suboptions.
++            self.arg("--irqchip=kernel");
++        } else {
++            let allow_vgic_its = !context.config.protectedVm || context.config.allowVgicItsInPvm;
++            self.arg(format!("--irqchip=kernel[allow-vgic-its={allow_vgic_its}]"));
++        }
+     }
+ 
+     fn add_memory_arg(&mut self, context: &RunContext) {

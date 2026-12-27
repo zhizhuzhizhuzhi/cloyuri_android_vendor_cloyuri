@@ -1,0 +1,15 @@
+diff --git a/template/Android.bp b/template/Android.bp
+index a165e35cb6d69ffcb62b04b0b1cc6a9446cf00c9..7a885991306afdccd135cf68db9b4da3d159e63e 100644
+--- a/template/Android.bp
++++ b/template/Android.bp
+@@ -24,6 +24,10 @@ android_app {
+     sdk_version: "module_current",
+     min_sdk_version: "36",
+ 
++    // ShortcutInfo's module API references GenericDocument. Supply its public
++    // stubs to R8 without bundling any AppSearch implementation in the template.
++    libs: ["framework-appsearch.stubs"],
++
+     static_libs: [
+         "android-browser-helper",
+     ],

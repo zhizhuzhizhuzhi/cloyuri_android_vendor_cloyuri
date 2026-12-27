@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">安全中心</string>
+    <string name="app_name">权限中心</string>
     <string name="sec_status_protected">安全防护运行中</string>
     <string name="sec_section_privacy">隐私管控</string>
     <string name="sec_section_system">系统工具</string>

@@ -1,0 +1,109 @@
+diff --git a/quickstep/src/com/android/quickstep/inputconsumers/OtherActivityInputConsumer.java b/quickstep/src/com/android/quickstep/inputconsumers/OtherActivityInputConsumer.java
+index 6a733d409d9e47cf6345092e0e85b4cacac77787..e2685870da40257d743e3e4da581ffd244afd438 100644
+--- a/quickstep/src/com/android/quickstep/inputconsumers/OtherActivityInputConsumer.java
++++ b/quickstep/src/com/android/quickstep/inputconsumers/OtherActivityInputConsumer.java
+@@ -35,6 +35,7 @@ import android.content.Context;
+ import android.content.ContextWrapper;
+ import android.content.Intent;
+ import android.graphics.PointF;
++import android.os.Trace;
+ import android.util.Log;
+ import android.view.MotionEvent;
+ import android.view.VelocityTracker;
+@@ -76,6 +77,13 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+ 
+     private static final String TAG = "OtherActivityInputConsumer";
+     private static final boolean DEBUG = true;
++    private static final boolean PREDICT_SWIPE_INPUT_GAPS = android.content.res.Resources
++            .getSystem().getBoolean(com.android.internal.R.bool.config_cloyuriSmoothHomeGestureDrag);
++    // Match InputConsumer's touchscreen resampling latency.
++    private static final long INPUT_RESAMPLE_LATENCY_NS = 5_000_000L;
++    private static final long MAX_SAMPLE_AGE_NS = 20_000_000L;
++    private static final float MAX_PREDICTION_MS = 8f;
++    private static final float MIN_PREDICTION_VELOCITY = 0.2f;
+ 
+     public static final String DOWN_EVT = "OtherActivityInputConsumer.DOWN";
+     private static final String UP_EVT = "OtherActivityInputConsumer.UP";
+@@ -125,6 +133,8 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+ 
+     // Might be displacement in X or Y, depending on the direction we are swiping from the nav bar.
+     private float mStartDisplacement;
++    private long mLastSwipeSampleTimeNs;
++    private float mLastSwipeDisplacement;
+ 
+     // The callback called upon finishing the recents transition if it was force-canceled
+     private Runnable mForceFinishRecentsTransitionCallback;
+@@ -381,8 +391,13 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+ 
+                 if (mInteractionHandler != null) {
+                     if (mPassedWindowMoveSlop) {
+-                        // Move
+-                        mInteractionHandler.updateDisplacement(displacement - mStartDisplacement);
++                        float windowDisplacement = displacement - mStartDisplacement;
++                        if (PREDICT_SWIPE_INPUT_GAPS) {
++                            mLastSwipeSampleTimeNs = !isLikelyToStartNewTask
++                                    && ev.getPointerCount() == 1 ? ev.getEventTimeNanos() : 0;
++                            mLastSwipeDisplacement = windowDisplacement;
++                        }
++                        mInteractionHandler.updateDisplacement(windowDisplacement);
+                     }
+ 
+                     if (mDeviceState.isFullyGesturalNavMode()
+@@ -420,12 +435,41 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+         TestLogging.recordEvent(TestProtocol.SEQUENCE_PILFER, "pilferPointers");
+         mInputMonitorCompat.pilferPointers();
+         // Once we detect the gesture, we can enable batching to reduce further updates
++        if (PREDICT_SWIPE_INPUT_GAPS && !mGestureState.isTrackpadGesture()
++                && !mNavBarPosition.isLeftEdge() && !mNavBarPosition.isRightEdge()) {
++            mInputEventReceiver.setBatchedInputGapCallback(this::updateSwipeForInputGap);
++        }
+         mInputEventReceiver.setBatchingEnabled(true);
+ 
+         // Notify the handler that the gesture has actually started
+         mInteractionHandler.onGestureStarted(isLikelyToStartNewTask);
+     }
+ 
++    private void updateSwipeForInputGap(long frameTimeNs) {
++        if (mLastSwipeSampleTimeNs == 0 || mInteractionHandler == null
++                || mVelocityTracker == null || mMotionPauseDetector.isPaused()) {
++            return;
++        }
++        long ageNs = frameTimeNs - mLastSwipeSampleTimeNs;
++        if (ageNs <= INPUT_RESAMPLE_LATENCY_NS || ageNs > MAX_SAMPLE_AGE_NS) {
++            return;
++        }
++        mVelocityTracker.computeCurrentVelocity(PX_PER_MS);
++        float velocityY = mVelocityTracker.getYVelocity(mActivePointerId);
++        float velocityX = mVelocityTracker.getXVelocity(mActivePointerId);
++        if (Math.abs(velocityY) < Math.max(MIN_PREDICTION_VELOCITY, Math.abs(velocityX))) {
++            return;
++        }
++
++        // Advance only the visible position, at most once per real sample. Gesture
++        // classification, motion pause and release velocity still use real input.
++        float predictionMs = Math.min(MAX_PREDICTION_MS,
++                (ageNs - INPUT_RESAMPLE_LATENCY_NS) / 1_000_000f);
++        mLastSwipeSampleTimeNs = 0;
++        Trace.instant(Trace.TRACE_TAG_INPUT, "Quickstep#predictSwipeInputGap");
++        mInteractionHandler.updateDisplacement(mLastSwipeDisplacement + velocityY * predictionMs);
++    }
++
+     private void startTouchTrackingForWindowAnimation(long touchTimeMs) {
+         mInteractionHandler = mHandlerFactory.newHandler(mGestureState, touchTimeMs);
+         if (mInteractionHandler == null) {
+@@ -474,6 +518,7 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+      * the animation can still be running.
+      */
+     private void finishTouchTracking(MotionEvent ev) {
++        mInputEventReceiver.setBatchedInputGapCallback(null);
+         TraceHelper.INSTANCE.beginSection(UP_EVT);
+         if (DEBUG) {
+             Log.d(TAG, "finishTouchTracking: mPassedWindowMoveSlop=" + mPassedWindowMoveSlop);
+@@ -554,6 +599,7 @@ public class OtherActivityInputConsumer extends ContextWrapper implements InputC
+     @Override
+     public void onConsumerAboutToBeSwitched() {
+         Preconditions.assertUIThread();
++        mInputEventReceiver.setBatchedInputGapCallback(null);
+         if (mInteractionHandler != null) {
+             // The consumer is being switched while we are active. Set up the shared state to be
+             // used by the next animation

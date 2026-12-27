@@ -1,0 +1,29 @@
+diff --git a/configs/qssi/audio_system_product.mk b/configs/qssi/audio_system_product.mk
+index b2fb47a39a9a0e964029d5c38c26f81b1ef8e394..628f481a91450a39e6ed5bcaa6d7d33779b7adab 100644
+--- a/configs/qssi/audio_system_product.mk
++++ b/configs/qssi/audio_system_product.mk
+@@ -16,12 +16,6 @@ MM_AUDIO += libaudioprocessing
+ MM_AUDIO += libaudiopolicymanagerdefault
+ MM_AUDIO += libaudiopolicyenginedefault
+ 
+-MM_AUDIO += mixerops_objdump
+-MM_AUDIO += test-mixer
+-MM_AUDIO += test-resampler
+-MM_AUDIO += mixerops_benchmark
+-MM_AUDIO += resampler_tests
+-
+ # AIDL AHAL VENDOR EXTENSION
+ MM_AUDIO += libaudiohalvendorextn
+ 
+@@ -40,6 +34,11 @@ endif
+ 
+ MM_AUDIO_DBG := MhaPlayerDemoApp
+ MM_AUDIO_DBG += MhaRecorderDemoApp
++MM_AUDIO_DBG += mixerops_objdump
++MM_AUDIO_DBG += test-mixer
++MM_AUDIO_DBG += test-resampler
++MM_AUDIO_DBG += mixerops_benchmark
++MM_AUDIO_DBG += resampler_tests
+ 
+ PRODUCT_PACKAGES += $(MM_AUDIO)
+ PRODUCT_PACKAGES_DEBUG += $(MM_AUDIO_DBG)

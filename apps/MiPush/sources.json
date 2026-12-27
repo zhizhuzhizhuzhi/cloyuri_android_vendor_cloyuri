@@ -1,0 +1,18 @@
+{
+  "source": "https://github.com/magisk317/MiPushFramework/tree/v1.1.5",
+  "certificate_sha256": "027b936e1d82a606d83599548b8b11e49a2c8ae2588c4a9fbe8311e2c54f103a",
+  "files": {
+    "MiPushManager.apk": {
+      "sha256": "9d16c61079e6703083e960b11648dbb86e1026cb886cbbdbd3bcacddb60275e8",
+      "package": "io.github.magisk317.mipush",
+      "url": "https://github.com/magisk317/MiPushFramework/releases/download/v1.1.5/universal_MiPush_v1.1.5_release.apk"
+    },
+    "Xmsf.apk": {
+      "sha256": "159cabae5ad0436aeaf6f5374742ec18084cc91e18ef0b604ce592108332ed33",
+      "package": "com.xiaomi.xmsf",
+      "url": "https://github.com/magisk317/MiPushFramework/releases/download/v1.1.5/universal_normal_xmsf_v1.1.5_release.apk"
+    }
+  },
+  "commit": "44ce0532a28f39d0feed1e30f1026197276c6516",
+  "license": "https://github.com/magisk317/MiPushFramework/blob/44ce0532a28f39d0feed1e30f1026197276c6516/LICENSE"
+}

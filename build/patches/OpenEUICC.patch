@@ -1,0 +1,236 @@
+diff --git a/app/src/main/java/im/angry/openeuicc/PrivilegedOpenEuiccApplication.kt b/app/src/main/java/im/angry/openeuicc/PrivilegedOpenEuiccApplication.kt
+index 67acb37..988b970 100644
+--- a/app/src/main/java/im/angry/openeuicc/PrivilegedOpenEuiccApplication.kt
++++ b/app/src/main/java/im/angry/openeuicc/PrivilegedOpenEuiccApplication.kt
+@@ -1,17 +1,12 @@
+ package im.angry.openeuicc
+
+-import im.angry.openeuicc.core.PrivilegedEuiccChannelManager
+ import im.angry.openeuicc.di.AppContainer
+ import im.angry.openeuicc.di.PrivilegedAppContainer
+
++// Android 17's UiccPort closes this client's channels on binder death. A startup sweep
++// would also close unrelated logical channels on other SIMs.
+ class PrivilegedOpenEuiccApplication : OpenEuiccApplication() {
+     override val appContainer: AppContainer by lazy {
+         PrivilegedAppContainer(this)
+     }
+-
+-    override fun onCreate() {
+-        super.onCreate()
+-
+-        (appContainer.euiccChannelManager as PrivilegedEuiccChannelManager).closeAllStaleChannels()
+-    }
+ }
+diff --git a/app/src/main/java/im/angry/openeuicc/core/PrivilegedEuiccChannelManager.kt b/app/src/main/java/im/angry/openeuicc/core/PrivilegedEuiccChannelManager.kt
+index eb9defb..e4c72a9 100644
+--- a/app/src/main/java/im/angry/openeuicc/core/PrivilegedEuiccChannelManager.kt
++++ b/app/src/main/java/im/angry/openeuicc/core/PrivilegedEuiccChannelManager.kt
+@@ -9,26 +9,6 @@ class PrivilegedEuiccChannelManager(appContainer: AppContainer, context: Context
+     override val uiccCards: Collection<UiccCardInfoCompat>
+         get() = tm.uiccCardsInfoCompat
+
+-    // Clean up channels left open in TelephonyManager
+-    // due to a (potentially) forced restart
+-    // This should be called every time the application is restarted
+-    fun closeAllStaleChannels() {
+-        for (card in tm.uiccCardsInfoCompat) {
+-            // As a further option, support of logical channels is expanded up to 19 supplementary logical channels as defined by the latest version of [ISO 7816-4].
+-            //
+-            // from <https://globalplatform.org/wp-content/uploads/2018/05/GPC_CardSpecification_v2.3.1_PublicRelease_CC.pdf#page=34>
+-            // from <https://globalplatform.org/wp-content/uploads/2018/05/GPC_CardSpecification_v2.3.1_PublicRelease_CC.pdf#page=147>
+-            // from <https://github.com/seek-for-android/pool/blob/01627dfb/src/smartcard-api/src/org/simalliance/openmobileapi/service/Channel.java#L156-L183>
+-            for (channel in 0 until 20) {
+-                try {
+-                    tm.iccCloseLogicalChannelBySlot(card.physicalSlotIndex, channel)
+-                } catch (_: Exception) {
+-                    // We do not care
+-                }
+-            }
+-        }
+-    }
+-
+     override suspend fun notifyEuiccProfilesChanged(logicalSlotId: Int) {
+         val channel = findEuiccChannelByLogicalSlot(logicalSlotId, EuiccChannel.SecureElementId.DEFAULT) ?: return
+         appContainer.subscriptionManager.tryRefreshCachedEuiccInfo(channel.cardId)
+diff --git a/app/src/main/java/im/angry/openeuicc/service/OpenEuiccService.kt b/app/src/main/java/im/angry/openeuicc/service/OpenEuiccService.kt
+index df42e0f..143b9af 100644
+--- a/app/src/main/java/im/angry/openeuicc/service/OpenEuiccService.kt
++++ b/app/src/main/java/im/angry/openeuicc/service/OpenEuiccService.kt
+@@ -72,24 +72,23 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+     // LPAString is remembered to prevent reuse across different download sessions however unlikely.
+     // Confirmation code is not included here since it does not change the identity of the profile being downloaded,
+     // and could be supplied later.
+-    private data class PendingDownload(val taskId: Long, val lpaString: LPAString)
++    private data class PendingDownload(
++        val taskId: Long,
++        val lpaString: LPAString,
++        val slotId: Int,
++        val cardId: Int
++    )
+
+     private val seId = EuiccChannel.SecureElementId.DEFAULT
+
+-    private val hasInternalEuicc by lazy {
+-        telephonyManager.uiccCardsInfoCompat.any { it.isEuicc && !it.isRemovable }
+-    }
++    // Cloyuri identifies removable eUICCs before publishing them to Telephony. Use the
++    // requested physical slot, including a second eUICC, and fail closed after hot removal.
++    private fun euiccCardId(physicalSlotId: Int) =
++        telephonyManager.uiccCardsInfoCompat.firstOrNull {
++            it.physicalSlotIndex == physicalSlotId && it.isEuicc
++        }?.cardId
+
+-    // TODO: Should this be configurable?
+-    private fun shouldIgnoreSlot(physicalSlotId: Int) =
+-        if (hasInternalEuicc) {
+-            // For devices with an internal eUICC slot, ignore any removable UICC
+-            telephonyManager.uiccCardsInfoCompat.find { it.physicalSlotIndex == physicalSlotId }!!.isRemovable
+-        } else {
+-            // Otherwise, we can report at least one removable eUICC to the system without confusing
+-            // it too much.
+-            telephonyManager.uiccCardsInfoCompat.firstOrNull { it.isEuicc }?.physicalSlotIndex != physicalSlotId
+-        }
++    private fun shouldIgnoreSlot(physicalSlotId: Int) = euiccCardId(physicalSlotId) == null
+
+     private data class EuiccChannelManagerContext(
+         val euiccChannelManagerService: EuiccChannelManagerService
+@@ -267,10 +266,13 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+     // If it does not, you should probably just launch a new one via launchAndRememberDownloadTask,
+     // which also cancels any pending download task for other sessions.
+     @OptIn(DelicateCoroutinesApi::class)
+-    private fun EuiccChannelManagerContext.pendingDownloadTask(lpaString: LPAString): ForegroundTaskHandle? {
++    private fun EuiccChannelManagerContext.pendingDownloadTask(
++        lpaString: LPAString, slotId: Int, cardId: Int
++    ): ForegroundTaskHandle? {
+         val pending = pendingDownload ?: return null
+-        if (pending.lpaString != lpaString) {
+-            // A task is pending, but for another activation code. Leave it remembered so that
++        if (pending.lpaString != lpaString || pending.slotId != slotId || pending.cardId != cardId) {
++            // Never resume a download on another eUICC, even with the same activation code.
++            // Leave the previous task remembered so that
+             // launchAndRememberDownloadTask cancels it; just do not reuse it here.
+             return null
+         }
+@@ -309,6 +311,7 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+      */
+     private suspend fun EuiccChannelManagerContext.launchAndRememberDownloadTask(
+         slotId: Int,
++        cardId: Int,
+         portIndex: Int,
+         lpaString: LPAString,
+         confirmationCode: String?,
+@@ -339,6 +342,7 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+         }
+
+         euiccChannelManagerService.waitForForegroundTask()
++        check(euiccCardId(slotId) == cardId) { "eUICC changed before download" }
+         val handle = euiccChannelManagerService.launchProfileDownloadTask(
+             slotId,
+             port,
+@@ -352,7 +356,7 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+             // Leaves time for the user to consent or enter a confirmation code in between
+             5 * 60 * 1000
+         )
+-        pendingDownload = PendingDownload(handle.taskId, lpaString)
++        pendingDownload = PendingDownload(handle.taskId, lpaString, slotId, cardId)
+         return handle
+     }
+
+@@ -379,7 +383,8 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+             "onGetDownloadableSubscriptionMetadata slotId=$slotId portIndex=$portIndex forceDeactivateSim=$forceDeactivateSim"
+         )
+         val lpaString = subscription.parseActivationCode()
+-        if (shouldIgnoreSlot(slotId) || lpaString == null) {
++        val cardId = euiccCardId(slotId)
++        if (cardId == null || lpaString == null) {
+             return@withEuiccChannelManager GetDownloadableSubscriptionMetadataResult(
+                 RESULT_FIRST_USER,
+                 null
+@@ -393,9 +398,10 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+             // to memorize the task to continue later.
+             // It's possible that the system may call this function again for the same profile, so
+             // we do need to check pendingDownloadTask.
+-            (pendingDownloadTask(lpaString)
++            (pendingDownloadTask(lpaString, slotId, cardId)
+                 ?: launchAndRememberDownloadTask(
+                     slotId,
++                    cardId,
+                     portIndex,
+                     lpaString,
+                     subscription.confirmationCode?.ifEmpty { null },
+@@ -443,7 +449,8 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+             )
+
+             val lpaString = subscription.parseActivationCode()
+-            if (shouldIgnoreSlot(slotIndex) || lpaString == null) {
++            val cardId = euiccCardId(slotIndex)
++            if (cardId == null || lpaString == null) {
+                 return@withEuiccChannelManager Pair(
+                     DownloadSubscriptionResult(RESULT_FIRST_USER, 0, TelephonyManager.UNSUPPORTED_CARD_ID),
+                     null
+@@ -463,11 +470,12 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+                 )
+             }
+
+-            val cardId = telephonyManager.uiccCardsInfoCompat.find { it.physicalSlotIndex == slotIndex }
+-                ?.cardId ?: TelephonyManager.UNSUPPORTED_CARD_ID
+-
+             suspend fun confirm(handle: ForegroundTaskHandle) =
+                 handle.awaitConfirmingDownload()?.takeIf {
++                    if (euiccCardId(slotIndex) != cardId) {
++                        handle.backChannel.trySend(false)
++                        return@takeIf false
++                    }
+                     it.confirmationCode = subscription.confirmationCode?.ifEmpty { null }
+                     // Fails if the download is not waiting anymore, e.g. timed out
+                     handle.backChannel.trySend(true).isSuccess
+@@ -475,10 +483,10 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+
+             // Confirm the download onGetDownloadableSubscriptionMetadata() left waiting, or a new
+             // one (it's possible to skip the get metadata step depending on caller privilege)
+-            val waiting = pendingDownloadTask(lpaString)
++            val waiting = pendingDownloadTask(lpaString, slotIndex, cardId)
+             val (handle, confirming) = waiting?.let { h -> confirm(h)?.let { Pair(h, it) } } ?: try {
+                 launchAndRememberDownloadTask(
+-                    slotIndex, portIndex, lpaString,
++                    slotIndex, cardId, portIndex, lpaString,
+                     subscription.confirmationCode?.ifEmpty { null }, forceDeactivateSim
+                 )
+                     ?.let { Pair(it, confirm(it)) }
+@@ -504,7 +512,7 @@ class OpenEuiccService : EuiccService(), OpenEuiccContextMarker {
+
+         // Calling onSwitchToSubscriptionWithPort must happen outside of withEuiccChannelManager because
+         // of the lock inside of that function.
+-        if (iccid.isNullOrEmpty() ||
++        if (iccid.isNullOrEmpty() || euiccCardId(slotIndex) != downloadResult.cardId ||
+             onSwitchToSubscriptionWithPort(slotIndex, portIndex, iccid, true) != RESULT_OK
+         ) {
+             Log.e(TAG, "Profile $iccid downloaded but not enabled; it has to be enabled manually")
+diff --git a/app/src/main/res/values-zh-rCN/cloyuri_resolution.xml b/app/src/main/res/values-zh-rCN/cloyuri_resolution.xml
+new file mode 100644
+index 0000000..198ce72
+--- /dev/null
++++ b/app/src/main/res/values-zh-rCN/cloyuri_resolution.xml
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Simplified Chinese prompts for app-initiated eSIM requests on CloyuriOS. -->
++<resources>
++    <string name="euicc_resolution_unknown_app">未知应用</string>
++    <string name="euicc_resolution_no_privileges_title">允许“%1$s”下载 eSIM 吗？</string>
++    <string name="euicc_resolution_no_privileges_message">“%1$s”想在这台设备上下载并启用 eSIM。这可能会停用当前正在使用的 eSIM 套餐。\n\n请仅在信任此应用时允许。</string>
++    <string name="euicc_resolution_no_privileges_switch_title">允许“%1$s”切换 eSIM 套餐吗？</string>
++    <string name="euicc_resolution_no_privileges_switch_message">“%1$s”想在这张 eSIM 上启用其他套餐。当前正在使用的套餐将被停用。</string>
++    <string name="euicc_resolution_allow">允许</string>
++    <string name="euicc_resolution_deny">不允许</string>
++    <string name="euicc_resolution_app_info">应用信息</string>
++    <string name="euicc_resolution_deactivate_sim_title">停用当前移动网络吗？</string>
++    <string name="euicc_resolution_deactivate_sim_message">如要继续，“%1$s”需要停用这张 SIM 卡当前使用的移动网络套餐。你可以稍后重新启用。</string>
++    <string name="euicc_resolution_continue">继续</string>
++    <string name="euicc_resolution_cancel">取消</string>
++    <string name="euicc_resolution_resolvable_errors_title">需要进一步确认</string>
++    <string name="euicc_resolution_confirmation_code_message">请输入运营商提供的确认码，以下载“%1$s”请求的 eSIM。</string>
++    <string name="euicc_resolution_confirmation_code_retry">确认码不正确，请重试。</string>
++    <string name="euicc_resolution_confirmation_code_hint">确认码</string>
++    <string name="euicc_resolution_policy_rules_message">此 eSIM 套餐受运营商政策限制，可能无法停用或删除。请仅在同意这些限制时继续。</string>
++</resources>

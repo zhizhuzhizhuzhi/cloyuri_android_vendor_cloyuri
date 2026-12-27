@@ -1,0 +1,14 @@
+diff --git a/qspaframework/Android.mk b/qspaframework/Android.mk
+index a51593dd81896aa966dfb0aae2e8521f734870f6..a2be407a18ad4127ce470e59d04e79e488e8665e 100644
+--- a/qspaframework/Android.mk
++++ b/qspaframework/Android.mk
+@@ -1,3 +1,4 @@
++ifneq ($(TARGET_PROVIDES_QSPA_CONFIG),true)
+ LOCAL_PATH := $(call my-dir)
+ 
+ include $(CLEAR_VARS)
+@@ -15,3 +16,4 @@ LOCAL_SRC_FILES := $(LOCAL_MODULE)
+ LOCAL_MODULE_CLASS := ETC
+ LOCAL_MODULE_PATH := $(TARGET_OUT_SYSTEM_EXT_ETC)/qspa
+ include $(BUILD_PREBUILT)
++endif

@@ -1,0 +1,126 @@
+diff --git a/src/com/android/documentsui/AbstractActionHandler.java b/src/com/android/documentsui/AbstractActionHandler.java
+--- a/src/com/android/documentsui/AbstractActionHandler.java
++++ b/src/com/android/documentsui/AbstractActionHandler.java
+@@ -797,18 +797,6 @@
+     }
+
+     private boolean isManagedDownload(DocumentInfo doc) {
+-        // Anything on downloads goes through the back through downloads manager
+-        // (that's the MANAGE_DOCUMENT bit).
+-        // This is done for two reasons:
+-        // 1) The file in question might be a failed/queued or otherwise have some
+-        //    specialized download handling.
+-        // 2) For APKs, the download manager will add on some important security stuff
+-        //    like origin URL.
+-        // 3) For partial files, the download manager will offer to restart/retry downloads.
+-
+-        // All other files not on downloads, event APKs, would get no benefit from this
+-        // treatment, thusly the "isDownloads" check.
+-
+         // Launch MANAGE_DOCUMENTS only for the root level files, so it's not called for
+         // files in archives or in child folders. Also, if the activity is already browsing
+         // a ZIP from downloads, then skip MANAGE_DOCUMENTS.
+@@ -818,13 +806,16 @@
+             return false;
+         }
+
+-        // management is only supported in Downloads root or downloaded files show in Recent root.
+-        if (Providers.AUTHORITY_DOWNLOADS.equals(doc.authority)) {
+-            // only on APKs or partial files.
+-            return MimeTypes.isApkType(doc.mimeType) || doc.isPartial();
+-        }
+-
+-        return false;
++        if (!Providers.AUTHORITY_DOWNLOADS.equals(doc.authority)) {
++            return false;
++        }
++
++        // Partial downloads need retry/cancel. For a DownloadManager row the numeric ID
++        // identifies the original request, including its installing UID and referrer.
++        // Raw files and MediaStore entries imported into Download have no such request.
++        // Open those with the same user-initiated installer flow as the storage root.
++        return doc.isPartial() || (MimeTypes.isApkType(doc.mimeType)
++                && !TextUtils.isEmpty(doc.documentId) && TextUtils.isDigitsOnly(doc.documentId));
+     }
+
+     protected Intent buildViewIntent(DocumentInfo doc) {
+@@ -837,7 +828,7 @@
+         // This ensures consistent behavior between the Downloads root
+         // and other roots.
+         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_SINGLE_TOP;
+-        if (doc.isWriteSupported()) {
++        if (doc.isWriteSupported() && !MimeTypes.isApkType(doc.mimeType)) {
+             flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+         }
+         // On desktop users expect files to open in a new window.
+diff --git a/tests/unit/com/android/documentsui/files/ActionHandlerTest.java b/tests/unit/com/android/documentsui/files/ActionHandlerTest.java
+--- a/tests/unit/com/android/documentsui/files/ActionHandlerTest.java
++++ b/tests/unit/com/android/documentsui/files/ActionHandlerTest.java
+@@ -654,13 +654,44 @@
+         mActivity.assertActivityStarted(Intent.ACTION_QUICK_VIEW);
+     }
+
+-    @Test
+-    public void testDocumentPicked_Downloads_ManagesApks() throws Exception {
++    private DocumentInfo apkInDownloads(String id) {
++        DocumentInfo apk = mEnv.model.createDocument("local.apk", TestEnv.FILE_APK.mimeType,
++                DocumentsContract.Document.FLAG_SUPPORTS_WRITE);
++        apk.authority = TestProvidersAccess.DOWNLOADS.authority;
++        apk.documentId = id;
++        apk.derivedUri = DocumentsContract.buildDocumentUri(apk.authority, id);
++        return apk;
++    }
++
++    @Test
++    public void testDocumentPicked_Downloads_ManagesDownloadManagerApks() throws Exception {
+         mActivity.currentRoot = TestProvidersAccess.DOWNLOADS;
+-        TestEnv.FILE_APK.authority = TestProvidersAccess.DOWNLOADS.authority;
+-
+-        mHandler.openDocument(TestEnv.FILE_APK, ActionHandler.VIEW_TYPE_PREVIEW,
++        mHandler.openDocument(apkInDownloads("123"), ActionHandler.VIEW_TYPE_PREVIEW,
+                 ActionHandler.VIEW_TYPE_REGULAR);
++        mActivity.assertActivityStarted(DocumentsContract.ACTION_MANAGE_DOCUMENT);
++    }
++
++    @Test
++    public void testDocumentPicked_Downloads_ViewsLocalApkReadOnly() throws Exception {
++        mActivity.currentRoot = TestProvidersAccess.DOWNLOADS;
++        DocumentInfo apk = apkInDownloads("msf:123");
++        mHandler.openDocument(apk, ActionHandler.VIEW_TYPE_PREVIEW,
++                ActionHandler.VIEW_TYPE_REGULAR);
++        mActivity.assertActivityStarted(Intent.ACTION_VIEW);
++        Intent launch = mActivity.startActivity.getLastValue();
++        assertEquals(apk.getDocumentUri(), launch.getData());
++        assertEquals(apk.mimeType, launch.getType());
++        assertTrue((launch.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
++        assertEquals(0, launch.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
++    }
++
++    @Test
++    public void testDocumentPicked_Downloads_ManagesPartialApks() throws Exception {
++        mActivity.currentRoot = TestProvidersAccess.DOWNLOADS;
++        DocumentInfo apk = apkInDownloads("msf:456");
++        apk.flags |= DocumentsContract.Document.FLAG_PARTIAL;
++        mHandler.openDocument(apk, ActionHandler.VIEW_TYPE_REGULAR,
++                ActionHandler.VIEW_TYPE_NONE);
+         mActivity.assertActivityStarted(DocumentsContract.ACTION_MANAGE_DOCUMENT);
+     }
+
+@@ -675,13 +706,11 @@
+     }
+
+     @Test
+-    public void testDocumentPicked_Recent_ManagesApks() throws Exception {
++    public void testDocumentPicked_Recent_ViewsRawApk() throws Exception {
+         mActivity.currentRoot = TestProvidersAccess.RECENTS;
+-        TestEnv.FILE_APK.authority = TestProvidersAccess.DOWNLOADS.authority;
+-
+-        mHandler.openDocument(TestEnv.FILE_APK, ActionHandler.VIEW_TYPE_PREVIEW,
+-                ActionHandler.VIEW_TYPE_REGULAR);
+-        mActivity.assertActivityStarted(DocumentsContract.ACTION_MANAGE_DOCUMENT);
++        mHandler.openDocument(apkInDownloads("raw:/storage/emulated/0/Download/local.apk"),
++                ActionHandler.VIEW_TYPE_PREVIEW, ActionHandler.VIEW_TYPE_REGULAR);
++        mActivity.assertActivityStarted(Intent.ACTION_VIEW);
+     }
+
+     @Test

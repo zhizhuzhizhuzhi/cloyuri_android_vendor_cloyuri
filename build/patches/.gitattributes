@@ -1,0 +1,2 @@
+# Check nested deltas with git apply --whitespace=error during preparation.
+*.patch -whitespace
